@@ -1,0 +1,10 @@
+out/
+plugin/*.so
+plugin/clusterhud.version
+plugin/*.a
+__pycache__/
+# emulator pictures, logs and captures stay on the machine that made them (they show vendor firmware output)
+tests/**/*.png
+tests/most/emu/logs_*.txt
+tests/ric/capture_*.txt
+tests/ric/proof_*.txt

@@ -1,0 +1,596 @@
+/* term.c - one HUDTerminal instance (82/00 or 82/02): its queue of calls, pacing, transmission type, the answers, kept state.
+ *
+ * Transmission type (docs/ARCHITECTURE.md "most-hudterm"): type 4 by default; the calls of one picture go out as one batch of at most
+ * MOST_BATCH_MAX bytes of records and the batch waits for its answers. A batch refused (an error to 0x300, or only errors) or
+ * unanswered for 3 s while the type is on probation makes the terminal fall back to the profile's fallback type (0: the control
+ * channel, one call at a time, the next after the answer or pace_ms), decided once and kept in state/most_tx_XX next to the handle
+ * map. CHS_QUIRK_NO_TX0: no fallback; the terminal is unavailable and tried again 10 s later. The switch most_tx forces a type.
+ * Car history of the types: hud.h sent everything with type 0 (car-verified on F54, 6WA, 6WB); issue #41 (a MINI F56 with a
+ * 6WB-only cluster drew only with type 4, as the BMW navigation's own calls) added the switch hud_tx in 2.0.0.
+ */
+#include "most_int.h"
+
+/* ---- state files -------------------------------------------------------------------------------------------------------- */
+
+static void state_path(struct most_ctx *c, const char *name, char *p, unsigned n)
+{
+  chs_scopy(p, c->home, n);
+  chs_scat(p, "/state", n);
+  if (name) {
+    chs_scat(p, "/", n);
+    chs_scat(p, name, n);
+  }
+}
+
+int most_state_read(struct most_ctx *c, const char *name, char *buf, unsigned n)
+{
+  char p[224];
+  int fd;
+  ssize_t r;
+  buf[0] = 0;
+  state_path(c, name, p, sizeof p);
+  fd = open(p, O_RDONLY);
+  if (fd < 0) return -1;
+  r = read(fd, buf, n - 1);
+  close(fd);
+  if (r < 0) r = 0;
+  buf[r] = 0;
+  return (int)r;
+}
+
+int most_state_write(struct most_ctx *c, const char *name, const char *text)
+{
+  char p[224];
+  int fd;
+  ssize_t w;
+  unsigned len = chs_slen(text);
+  mkdir(c->home, 0755);
+  state_path(c, 0, p, sizeof p);
+  mkdir(p, 0755);
+  state_path(c, name, p, sizeof p);
+  fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) {
+    most_log(c, 0, "most: cannot write %s", p);
+    return -1;
+  }
+  w = write(fd, text, len);
+  close(fd);
+  return w == (ssize_t)len ? 0 : -1;
+}
+
+void most_state_unlink(struct most_ctx *c, const char *name)
+{
+  char p[224];
+  state_path(c, name, p, sizeof p);
+  unlink(p);
+}
+
+static void slot_name(char *o, const char *base, uint8_t inst)
+{
+  unsigned l = chs_scopy(o, base, 24);
+  o[l] = '0';
+  o[l + 1] = (char)('0' + inst);
+  o[l + 2] = 0;
+}
+
+/* ---- set-up ------------------------------------------------------------------------------------------------------------- */
+
+void term_init(struct most_ctx *c, struct most_term *t, uint8_t slot)
+{
+  struct most_call *q = t->q;
+  (void)c;
+  memset(t, 0, sizeof *t);
+  t->q = q;
+  t->slot = slot;
+  t->inst = (uint8_t)(slot ? 2 : 0);
+  t->disp = 0xFF;
+  t->tx = 4;
+  t->enc_fixed = -1;
+  t->last_key = 0xFFFFFFFFu;
+  t->last_bar = -1;
+  t->drawn_night = -1;
+  t->last_text[0][0] = t->last_text[1][0] = t->last_text[2][0] = 1; /* not known */
+  t->fresh = 1;
+  most_term_defaults(c, t);
+}
+
+/* hud_text_handles (ghackt, issue #9): "<street> <distance> <unit>" for a cluster whose texts the set-up did not give (the F25 X3:
+ * 0x0c 0x12 0x0f, verified by its owner). On a 6WB every guidance instance is 0x17 or above: handles below that are a 6WA cluster's
+ * (issue #10, 1.2.11: a BMW F36 with a 6WB tried issue #9's F25 workaround, which moved the texts where the 6WB has nothing). */
+void term_text_override(struct most_ctx *c, struct most_term *t)
+{
+  uint32_t th[3];
+  char b[48];
+  int i;
+  if (most_pref_num(c, "hud_text_handles", th, 3) == 3 && th[0] < 0x100 && th[1] < 0x100 && th[2] < 0x100) {
+    for (i = 0; i < 3; i++)
+      if (c->set6wb && th[i] && th[i] < 0x17) {
+        most_log(c, 1, "most: hud_text_handles %u %u %u ignored: 6WA instances on a 6WB", (unsigned)th[0], (unsigned)th[1],
+                 (unsigned)th[2]);
+        return;
+      }
+    t->map.street = (uint16_t)th[0];
+    t->map.dist = (uint16_t)th[1];
+    t->map.unit = (uint16_t)th[2];
+    t->text_fixed = 1;
+    most_log(c, 1, "most: 82/%02x texts on %u %u %u (switch hud_text_handles)", t->inst, (unsigned)th[0], (unsigned)th[1],
+             (unsigned)th[2]);
+    return;
+  }
+  /* learnt from the navigation's texts in an earlier session (learn_texts, issue #28) */
+  if (!t->map_known && !c->set6wb && t->slot == 0 && most_state_read(c, "most_texts_00", b, sizeof b) > 0) {
+    {
+      unsigned v[3] = { 0, 0, 0 }, k = 0;
+      const char *q = b;
+      while (*q && k < 3) {
+        if (*q >= '0' && *q <= '9') {
+          while (*q >= '0' && *q <= '9') v[k] = v[k] * 10 + (unsigned)(*q++ - '0');
+          k++;
+        } else {
+          q++;
+        }
+      }
+      if (k == 3 && v[0] && v[1] && v[2] && v[0] < 0x100 && v[1] < 0x100 && v[2] < 0x100) {
+        t->map.street = (uint16_t)v[0];
+        t->map.dist = (uint16_t)v[1];
+        t->map.unit = (uint16_t)v[2];
+        most_log(c, 1, "most: 82/%02x texts on %u %u %u (learnt from the BMW navigation's texts)", t->inst, v[0], v[1], v[2]);
+      }
+    }
+  }
+}
+
+/* the terminal gets these handles; what is on show is cleared first (on the old ones) */
+void term_use_map(struct most_ctx *c, struct most_term *t, const struct most_map *m, uint8_t how, const char *why)
+{
+  if (t->shown) draw_clear(c, t);
+  t->map = *m;
+  most_names_of(&t->map, most_handles(c, t), &t->names);
+  t->visible = t->map.bufB; /* drawClear's rule: buffer B is the one shown when nothing is drawn */
+  t->map_known = how;
+  t->measure_due = 1;
+  most_log(c, 1, "most: handles on 82/%02x: panel %u street %u distance %u unit %u picture %u/%u bar %u (%s)", t->inst,
+           (unsigned)m->frame, (unsigned)m->street, (unsigned)m->dist, (unsigned)m->unit, (unsigned)m->bufA,
+           (unsigned)m->bufB, (unsigned)m->bar, why);
+  term_text_override(c, t);
+}
+
+void term_load_state(struct most_ctx *c, struct most_term *t)
+{
+  char name[24], b[80];
+  struct most_map m;
+  uint32_t hide[8];
+  int nh, i;
+  slot_name(name, "most_handles_", t->inst);
+  if (t->map_known < 2 && most_state_read(c, name, b, sizeof b) > 0 && most_map_parse(b, &m))
+    term_use_map(c, t, &m, 1, "kept from an earlier start");
+  else if (!t->map_known) {
+    most_term_defaults(c, t);
+    term_text_override(c, t);
+  }
+  slot_name(name, "most_tx_", t->inst);
+  if (most_state_read(c, name, b, sizeof b) > 0 && (b[0] == '0' || b[0] == '1' || b[0] == '4')) {
+    t->tx = (uint8_t)(b[0] - '0');
+    t->tx_state = TXS_OK;
+    t->tx_kept = 1;
+  }
+  /* hud_hide (PR #13, FreZZZeR): handles made invisible on every picture, for a surface the cluster shows itself over other
+   * content (an F30 6WB puts its own distance bar on 0x15/0x16 over the speed: "21 22", car-verified). */
+  nh = most_pref_num(c, "hud_hide", hide, 8);
+  t->n_hide = 0;
+  for (i = 0; i < nh; i++)
+    if (hide[i] && hide[i] < 0x10000) t->hide[t->n_hide++] = (uint16_t)hide[i];
+}
+
+uint8_t term_tx(const struct most_ctx *c, const struct most_term *t)
+{
+  if (c->pref_tx >= 0) return (uint8_t)c->pref_tx;
+  return t->tx;
+}
+
+/* ---- queue -------------------------------------------------------------------------------------------------------------- */
+
+static struct most_call *q_at(struct most_term *t, unsigned i)
+{
+  unsigned k = t->qh + i;
+  if (k >= MOST_QUEUE) k -= MOST_QUEUE;
+  return &t->q[k];
+}
+
+int term_call_ext(struct most_ctx *c, struct most_term *t, uint16_t fkt, const uint8_t *d, uint32_t n, const uint8_t *ext,
+                  uint32_t ext_n, uint8_t tx, uint8_t flags)
+{
+  struct most_call *k;
+  if (!t->q) return -1;
+  if (t->qn >= MOST_QUEUE || n > MOST_CALL_DATA) {
+    most_log(c, 0, "most: 82/%02x queue full, call %03x dropped (the picture is drawn again)", t->inst, fkt);
+    t->redraw_due = 1;
+    return -1;
+  }
+  k = q_at(t, t->qn);
+  k->fkt = fkt;
+  k->n = (uint16_t)n;
+  k->tx = tx;
+  k->flags = flags;
+  k->area = 0;
+  k->ext = ext;
+  k->ext_n = ext_n;
+  if (n) memcpy(k->d, d, n);
+  t->qn++;
+  return 0;
+}
+
+int term_call(struct most_ctx *c, struct most_term *t, uint16_t fkt, const uint8_t *d, uint32_t n, uint8_t tx, uint8_t flags)
+{
+  return term_call_ext(c, t, fkt, d, n, 0, 0, tx, flags);
+}
+
+void term_end_group(struct most_term *t)
+{
+  if (t->qn) q_at(t, t->qn - 1)->flags |= CALL_END;
+}
+
+void term_drop_queue(struct most_term *t)
+{
+  unsigned keep = t->inf.kind == INF_SINGLE && t->qn ? 1u : 0u; /* the call on the wire stays until its answer */
+  t->qn = (uint16_t)keep;
+}
+
+int term_idle(const struct most_term *t)
+{
+  return t->qn == 0 && t->inf.kind == INF_NONE;
+}
+
+/* ---- our calls, for telling them from another client's (hud.h isOurs) ----------------------------------------------------- */
+/* Our calls come back to every subscriber with the head unit's node address as the source (0x2000, not our client's): a call equal
+ * (function and payload) to one of the last ones we sent is ours, not the BMW navigation (like NBT-AAD's RecentCalls). 256 of
+ * them (1.3.2; 32 before): one picture can be more than 32 calls, and a late echo of its first ones looked like another client. */
+void note_sent(struct most_ctx *c, uint16_t fkt, const uint8_t *d, uint32_t n, const uint8_t *ext, uint32_t ext_n)
+{
+  uint32_t h = 2166136261u, i;
+  unsigned k = c->recent_n & 255u;
+  for (i = 0; i < n; i++) h = (h ^ d[i]) * 16777619u;
+  for (i = 0; i < ext_n; i++) h = (h ^ ext[i]) * 16777619u;
+  c->recent[k].fkt = fkt;
+  c->recent[k].n = (uint16_t)(n + ext_n);
+  c->recent[k].h = h;
+  c->recent[k].t = most_now(c) | 1u;
+  c->recent_n++;
+}
+
+int is_ours(struct most_ctx *c, uint16_t fkt, uint32_t hash, uint32_t n)
+{
+  uint32_t now = most_now(c);
+  unsigned i;
+  for (i = 0; i < 256; i++)
+    if (c->recent[i].t && c->recent[i].fkt == fkt && c->recent[i].n == (uint16_t)n && c->recent[i].h == hash &&
+        chs_since(now, c->recent[i].t) < 5000)
+      return 1;
+  return 0;
+}
+
+/* ---- sending ------------------------------------------------------------------------------------------------------------ */
+
+static int send_single(struct most_ctx *c, struct most_term *t, const struct most_call *k, uint8_t tx)
+{
+  uint32_t n = k->n + k->ext_n;
+  const uint8_t *p = k->d;
+  if (k->ext_n) {
+    if (n > sizeof c->tmp) return -1;
+    memcpy(c->tmp, k->d, k->n);
+    memcpy(c->tmp + k->n, k->ext, k->ext_n);
+    p = c->tmp;
+  }
+  note_sent(c, k->fkt, k->d, k->n, k->ext, k->ext_n);
+  t->sent++;
+  return c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, k->fkt, MOST_OP_START_RA, p, n, tx);
+}
+
+static void tx_ok(struct most_ctx *c, struct most_term *t)
+{
+  char name[24];
+  if (t->tx_state == TXS_OK || c->pref_tx >= 0) return;
+  t->tx_state = TXS_OK;
+  slot_name(name, "most_tx_", t->inst);
+  most_state_write(c, name, t->tx == 4 ? "4\n" : t->tx == 1 ? "1\n" : "0\n");
+  most_log(c, 1, "most: 82/%02x takes transmission type %u", t->inst, t->tx);
+}
+
+/* a type 4 batch refused or unanswered */
+static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
+{
+  const struct chs_profile_display *pd = most_pd(c, t);
+  char name[24];
+  t->inf.kind = INF_NONE;
+  t->qn = 0;
+  if (c->pref_tx >= 0) {
+    most_log(c, 0, "most: 82/%02x: batch %s; type %d forced by the switch most_tx, kept", t->inst, why, c->pref_tx);
+    return;
+  }
+  if (t->tx_state == TXS_OK) {
+    most_log(c, 1, "most: 82/%02x: batch %s (type already decided)", t->inst, why);
+    if (t->bs.active) { /* the rest of the queue is gone: a picture with holes is not finished */
+      t->bs.active = 0;
+      most_log(c, 1, "most: 82/%02x: picture dropped", t->inst);
+    }
+    return;
+  }
+  if (c->prof->quirks & CHS_QUIRK_NO_TX0) {
+    t->tx_state = TXS_FAILED;
+    t->tx_fail_ms = most_now(c);
+    most_log(c, 0, "most: 82/%02x: batch %s; this family takes no type 0: unavailable, tried again in 10 s", t->inst, why);
+  } else {
+    t->tx = pd ? pd->most_tx_fallback : 0;
+    if (t->tx == 4) t->tx = 0;
+    t->tx_state = TXS_OK;
+    slot_name(name, "most_tx_", t->inst);
+    most_state_write(c, name, t->tx == 1 ? "1\n" : "0\n");
+    most_log(c, 0, "most: 82/%02x: batch %s: type %u from now on (kept)", t->inst, why, t->tx);
+  }
+  /* the size questions that went with the refused or unanswered batch are asked again on the new type */
+  if (t->measuring && !t->meas_ok) {
+    t->measuring = 0;
+    t->measure_due = 1;
+  }
+  if (t->bmp_meas == 1) t->bmp_meas = 0;
+  /* the picture in the junction view goes again on the new type, from its compressed copy (still in the slot's buffer) */
+  if (t->bs.len && t->bs.area < CHS_AREAS && t->bmp_shown[t->bs.area]) t->bmp_redo = (uint8_t)(t->bs.area + 1);
+  draw_forget(c, t);
+  t->redraw_due = 1;
+  most_changed(c, CHS_CHG_CAPS);
+}
+
+/* Builds and sends one batch from the head of the queue; returns the calls taken. */
+static unsigned send_batch(struct most_ctx *c, struct most_term *t)
+{
+  uint8_t *r = c->tmp;
+  uint32_t len = 0;
+  unsigned taken = 0;
+  struct most_inflight *f = &t->inf;
+  f->expect = 0;
+  while (taken < t->qn && taken < 64) {
+    struct most_call *k = q_at(t, taken);
+    uint32_t dn = k->n + k->ext_n;
+    if ((k->tx != MOST_TX_TERM) || (k->flags & CALL_SINGLE) || dn > MOST_REC_MAX) break;
+    if (len + 4 + dn > MOST_BATCH_MAX) break;
+    r[len] = (uint8_t)(k->fkt >> 4);
+    r[len + 1] = (uint8_t)((k->fkt & 15) << 4 | MOST_OP_START_RA);
+    r[len + 2] = (uint8_t)(dn >> 8);
+    r[len + 3] = (uint8_t)dn;
+    memcpy(r + len + 4, k->d, k->n);
+    if (k->ext_n) memcpy(r + len + 4 + k->n, k->ext, k->ext_n);
+    len += 4 + dn;
+    note_sent(c, k->fkt, k->d, k->n, k->ext, k->ext_n);
+    f->fk[taken] = k->fkt;
+    taken++;
+    if (k->flags & CALL_END) break;
+  }
+  if (!taken) return 0;
+  t->qh = (uint16_t)(t->qh + taken >= MOST_QUEUE ? t->qh + taken - MOST_QUEUE : t->qh + taken);
+  t->qn = (uint16_t)(t->qn - taken);
+  t->sent += taken;
+  f->kind = INF_BATCH;
+  f->expect = (uint16_t)taken;
+  f->got = 0;
+  f->refused = 0;
+  f->busy = 0;
+  f->answered = 0;
+  f->sent_ms = most_now(c);
+  c->link->send_batch(c->link, t->host, t->inst, r, len);
+  return taken;
+}
+
+static void pop(struct most_term *t)
+{
+  if (!t->qn) return;
+  t->qh = (uint16_t)(t->qh + 1 >= MOST_QUEUE ? 0 : t->qh + 1);
+  t->qn--;
+}
+
+/* Sends what the pacing allows now. Never waits. */
+void term_pump(struct most_ctx *c, struct most_term *t)
+{
+  unsigned budget = 64;
+  uint32_t now = most_now(c);
+  uint16_t pace = t->pace_ms ? t->pace_ms : 300;
+  if (!t->host || !c->link->registered) return;
+  while (budget--) {
+    struct most_inflight *f = &t->inf;
+    if (f->kind == INF_SINGLE) {
+      if (f->answered && f->busy && f->retries < 5) {
+        /* 0x40 busy: the same call again, up to 5 times 10 ms apart (altscreen-showui "#pace ack") */
+        if (chs_since(now, f->ans_ms) < 10) return;
+        f->retries++;
+        f->answered = 0;
+        f->busy = 0;
+        f->sent_ms = now;
+        if (t->qn) send_single(c, t, q_at(t, 0), f->tx);
+        return;
+      }
+      if (f->answered || chs_since(now, f->sent_ms) >= pace) {
+        f->kind = INF_NONE;
+        pop(t);
+        continue;
+      }
+      return;
+    }
+    if (f->kind == INF_BATCH) {
+      if (f->refused) {
+        tx_failed(c, t, "refused");
+        return;
+      }
+      if (f->got >= f->expect) {
+        if (f->got && f->busy == f->got && t->tx_state != TXS_OK)
+          tx_failed(c, t, "answered only with errors");
+        else
+          tx_ok(c, t);
+        f->kind = INF_NONE;
+        continue;
+      }
+      if (chs_since(now, f->sent_ms) >= 3000) {
+        if (!f->got) {
+          tx_failed(c, t, "not answered in 3 s");
+          return;
+        }
+        tx_ok(c, t);
+        f->kind = INF_NONE;
+        continue;
+      }
+      return;
+    }
+    if (t->tx_state == TXS_FAILED) { /* NO_TX0: type 4 tried again after 10 s (nothing is queued while it failed) */
+      if (chs_since(now, t->tx_fail_ms) < 10000) return;
+      t->tx_state = TXS_PROBE;
+      t->redraw_due = 1;
+      most_changed(c, CHS_CHG_CAPS);
+    }
+    if (!t->qn) {
+      draw_bitmap_feed(c, t);
+      if (!t->qn) return;
+    }
+    if (t->disp < CHS_DISPLAYS && factory_of(c, t)) {
+      /* BMW's own output holds the display: what we had queued is dropped (the core draws again when it ends) */
+      t->qn = 0;
+      t->bs.active = 0;
+      return;
+    }
+    {
+      struct most_call *k = q_at(t, 0);
+      uint8_t tx = k->tx == MOST_TX_TERM ? term_tx(c, t) : k->tx;
+      if (tx == 4 && k->tx == MOST_TX_TERM && !(k->flags & CALL_SINGLE) && k->n + k->ext_n <= MOST_REC_MAX) {
+        send_batch(c, t);
+        return; /* one batch at a time, its answers pace the next */
+      }
+      f->kind = INF_SINGLE;
+      f->tx = tx;
+      f->fkt = k->fkt;
+      f->retries = 0;
+      f->answered = 0;
+      f->busy = 0;
+      f->refused = 0;
+      f->sent_ms = now;
+      send_single(c, t, k, tx);
+    }
+  }
+}
+
+/* ---- answers and what passes on the bus ---------------------------------------------------------------------------------- */
+
+static struct most_term *term_of_inst(struct most_ctx *c, uint8_t inst)
+{
+  return inst == 0 ? &c->term[0] : inst == 2 ? &c->term[1] : 0;
+}
+
+static void on_answer(struct most_ctx *c, struct most_term *t, const struct most_rx *rx)
+{
+  struct most_inflight *f = &t->inf;
+  int err = rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR;
+  uint8_t code = rx->n >= 3 ? rx->d[2] : rx->n >= 1 ? rx->d[0] : 0;
+  if (rx->op == MOST_OP_RESULTACK) t->answers++;
+  if (err) t->refused++;
+  if (f->kind == INF_SINGLE && rx->fkt == f->fkt && !f->answered) {
+    f->answered = 1;
+    f->ans_ms = most_now(c);
+    f->busy = (uint8_t)(err && code == MOST_ERR_BUSY);
+  } else if (f->kind == INF_BATCH) {
+    if (rx->fkt == F_BATCH && err) {
+      f->refused = 1; /* the 6WB refuses a control-channel 0x300 (error 41 or 04) */
+    } else {
+      unsigned i;
+      for (i = 0; i < f->expect; i++)
+        if (f->fk[i] == rx->fkt) {
+          f->got++;
+          if (err) f->busy++; /* errors counted, for "only errors" */
+          break;
+        }
+    }
+  }
+  /* ImageGetSize answers: [handle][w][h] (F54, 6 bytes) or [handle][01][w][h] (6WB, 7 bytes), sizes u16 big-endian. The F54 also
+   * answers for handles it does not have, with 0 x 0: only a real size counts. */
+  if (rx->fkt == F_GETSIZE) {
+    if (rx->op == MOST_OP_RESULTACK && (rx->n == 6 || rx->n == 7)) {
+      const uint8_t *a = rx->d + (rx->n == 7 ? 3 : 2);
+      detect_on_size(c, t, (uint16_t)(rx->d[0] << 8 | rx->d[1]), (uint16_t)(a[0] << 8 | a[1]), (uint16_t)(a[2] << 8 | a[3]));
+    } else if (err) {
+      detect_on_size_error(c, t, code);
+    }
+  }
+  if (rx->fkt == F_SETTEXT && err) {
+    t->text_no++;
+    text_refused(c, t, most_now(c));
+  }
+  if (rx->fkt == F_POLYGON || rx->fkt == F_REMOVEALL || rx->fkt == F_SWITCHVIS) {
+    if (rx->op == MOST_OP_RESULTACK)
+      t->pic_taken++;
+    else if (err)
+      t->pic_refused++;
+  }
+  if (err) most_log(c, 2, "most: 82/%02x refused %03x (op %x, code %02x)", t->inst, rx->fkt, rx->op, code);
+}
+
+void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
+{
+  struct most_term *t;
+  uint16_t self = c->link->self;
+  /* day / night for the tones' colours: the HMI tells Connectivity CarPlay's night mode (AuxiliaryInput 24/70 CarPlaySetNightMode,
+   * CD7; a method: sender handle, then the value, last byte non-zero = night). Read from the HMI's MOST map in hud.h. */
+  if (rx->fb == 0x24 && rx->inst == 0x70 && rx->fkt == 0xCD7) {
+    if (rx->n >= 1 && (rx->op == 0 || rx->op == 2 || rx->op == 6 || rx->op == 0xC)) {
+      int8_t n = (int8_t)(rx->d[rx->n - 1] != 0);
+      if (n != c->night) {
+        c->night = n;
+        most_log(c, 1, "most: %s (CarPlay night mode from the HMI)", n ? "night" : "day");
+        most_changed(c, CHS_CHG_NIGHT); /* draw_step draws the kept drawing again where a tone's colour changed */
+      }
+    }
+    return;
+  }
+  if (rx->fb != MOST_FB_HUD) return;
+  t = term_of_inst(c, rx->inst);
+  if (!t) return;
+  if (rx->dst == self && rx->src != self &&
+      (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR))
+    on_answer(c, t, rx);
+  /* HUDSelection status, to whoever asked (hud-cc-recover) */
+  if (rx->fkt == F_HUDSEL && rx->op == MOST_OP_STATUS && rx->src != self && rx->n >= 2)
+    factory_on_hudsel(c, t, (uint16_t)(rx->d[0] << 8 | rx->d[1]));
+  /* the navigation's set-up answers (the cluster's ResultAck to another client: we create nothing), per terminal */
+  if (rx->op == MOST_OP_RESULTACK && rx->src != self && rx->dst != self && rx->normal &&
+      (rx->fkt == F_CREATE || rx->fkt == F_FRAMEADD)) {
+    struct most_learner *L = &t->learn;
+    if (rx->fkt == F_CREATE) {
+      most_learner_created(L, rx->d, rx->n);
+    } else {
+      uint16_t bar = L->m.bar;
+      int now = most_learner_added(L, rx->d, rx->n);
+      if (now || (L->done && L->m.bar != bar)) t->learnt_due = (uint8_t)(1 + L->text_first); /* complete, or the bargraph after */
+    }
+  }
+  /* the HUD's answers to the navigation's texts (1.5.0, issue #28): which handles its texts are on */
+  if (rx->op == MOST_OP_RESULTACK && rx->src != self && rx->dst != self && rx->normal && rx->fkt == F_SETTEXT && rx->n >= 2)
+    text_seen(t, (uint16_t)(rx->d[0] << 8 | rx->d[1]), most_now(c));
+  /* another client (the BMW navigation) drawing */
+  if (rx->op <= 8 && rx->src != self && rx->normal &&
+      ((rx->fkt >= 0x200 && rx->fkt <= 0x22B) || (rx->fkt >= 0xC03 && rx->fkt <= 0xC09)) && !is_ours(c, rx->fkt, rx->hash, rx->full)) {
+    if (t->slot == 0 && rx->n >= 2) {
+      uint16_t h = (uint16_t)(rx->d[0] << 8 | rx->d[1]);
+      if (h >= 0x18 && h <= 0x35) c->seen6wb = 1; /* 6WB: the F54's end at 0x17 */
+    }
+    factory_on_foreign(c, t, rx);
+  }
+}
+
+/* a set-up the navigation completed: kept, and used */
+void term_take_learnt(struct most_ctx *c, struct most_term *t)
+{
+  char name[24], txt[64];
+  uint8_t v = t->learnt_due;
+  if (!v) return;
+  t->learnt_due = 0;
+  if (most_map_format(&t->learn.m, txt, sizeof txt)) {
+    slot_name(name, "most_handles_", t->inst);
+    most_state_write(c, name, txt);
+  }
+  term_use_map(c, t, &t->learn.m, 2, v == 2 ? "from the navigation's set-up, frames 11-13, untried" : "from the navigation's set-up");
+  if (t->have_d || t->side_n) t->redraw_due = 1;
+}

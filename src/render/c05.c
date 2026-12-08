@@ -1,0 +1,308 @@
+/* c05.c - pictures for MOST HUDTerminal C05 (ImageAddBitmap): the two run-length codings and the colour reduction.
+ *
+ * The formats are those of tools/hud_c05.py of nbtevo-carplay-advanced (branch claude/f54-c05-16bit, car-tested on the MINI F54 HUD and
+ * in emulation of the 6WB), written here in C; tests/render/c05_ref.py holds the reference and compares byte for byte.
+ *
+ *   data   [width u16 BE][height u16 BE] + the pixels run-length coded
+ *   0x81   (6WB) 4 bytes a pixel in the order A, B, G, R, alpha 0 = nothing drawn; per row: 0x80|n then one pixel = that pixel n times
+ *          (2..127), or n then n pixels as they are (1..127); runs never cross a row; the whole padded to 8 bytes
+ *   0x83   (MINI F54 HUD and digital cluster) 16-bit pixels, big-endian ARGB1555: 0x8000 | R5 G5 B5, always opaque (a transparent pixel is
+ *          sent black); every pair of neighbouring pixels swapped; one stream over all rows: 0x80|(n-1) then the pixel = that pixel n
+ *          times (2..128), or n-1 then n pixels (1..128); the stream padded to 4 bytes, then every 4 bytes reversed (the decoder reads
+ *          32-bit words). The width must be a multiple of 4: a picture that is not gets black pixels on its right edge and the padded
+ *          width in its header.
+ *
+ * Transparency: alpha below CHS_C05_ALPHA (110, the reference's default) is nothing drawn, anything else is opaque.
+ * The colour reduction is a median cut on RGB555, weighted by pixel count, without dithering (long runs).
+ */
+#include "render.h"
+#include "rutil.h"
+
+#define CHS_C05_ALPHA 110u
+
+static inline uint32_t row_px(const struct chs_picture *p, uint32_t i, uint32_t j)
+{
+  uint32_t stride = p->stride ? p->stride : (uint32_t)p->w * 4u;
+  return *(const uint32_t *)((const uint8_t *)p->argb + j * stride + i * 4u);
+}
+
+/* ---- output with counting: the size is known even when it does not fit ---------------------------------------------------------- */
+struct wr {
+  uint8_t *out;
+  uint32_t max, n;
+};
+static inline void put(struct wr *w, uint8_t b)
+{
+  if (w->n < w->max)
+    w->out[w->n] = b;
+  w->n++;
+}
+
+/* ---- 0x81 ------------------------------------------------------------------------------------------------------------------------- */
+
+/* the pixel as the unit takes it, one word, bytes A B G R in memory order: 0 for nothing drawn */
+static inline uint32_t abgr_of(uint32_t argb)
+{
+  uint32_t a = argb >> 24;
+  if (a < CHS_C05_ALPHA)
+    return 0;
+  return 0xff000000u | (argb & 0xffu) << 16 | (argb >> 8 & 0xffu) << 8 | (argb >> 16 & 0xffu);
+}
+static inline void put_abgr(struct wr *w, uint32_t v)
+{
+  put(w, (uint8_t)(v >> 24));
+  put(w, (uint8_t)(v >> 16));
+  put(w, (uint8_t)(v >> 8));
+  put(w, (uint8_t)v);
+}
+
+int chs_c05_rle32(const struct chs_picture *p, uint8_t *out, uint32_t max, uint8_t *scratch)
+{
+  struct wr w;
+  uint32_t i, j, W, H;
+  (void)scratch; /* pixels are converted on the way: no staging buffer needed */
+  if (!p || !p->argb || !p->w || !p->h || (!out && max))
+    return 0;
+  W = p->w;
+  H = p->h;
+  w.out = out;
+  w.max = max;
+  w.n = 0;
+  put(&w, (uint8_t)(W >> 8));
+  put(&w, (uint8_t)W);
+  put(&w, (uint8_t)(H >> 8));
+  put(&w, (uint8_t)H);
+  for (j = 0; j < H; j++) {
+    i = 0;
+    while (i < W) {
+      uint32_t v = abgr_of(row_px(p, i, j)), n = 1;
+      while (i + n < W && abgr_of(row_px(p, i + n, j)) == v && n < 127)
+        n++;
+      if (n >= 2) {
+        put(&w, (uint8_t)(0x80 | n));
+        put_abgr(&w, v);
+        i += n;
+        continue;
+      }
+      /* literals: up to the pixel before the next pair of equal ones */
+      n = 1;
+      while (i + n < W && n < 127 &&
+             (i + n + 1 >= W || abgr_of(row_px(p, i + n, j)) != abgr_of(row_px(p, i + n + 1, j))))
+        n++;
+      put(&w, (uint8_t)n);
+      {
+        uint32_t q;
+        for (q = 0; q < n; q++)
+          put_abgr(&w, abgr_of(row_px(p, i + q, j)));
+      }
+      i += n;
+    }
+  }
+  while (w.n & 7u)
+    put(&w, 0);
+  return w.n > max ? -(int)w.n : (int)w.n;
+}
+
+/* ---- 0x83 ------------------------------------------------------------------------------------------------------------------------- */
+
+/* colour reduction: static work memory (zero data), so not re-entrant */
+#define Q_MAX 255u
+static uint32_t q_hist[32768];
+static uint16_t q_entries[32768];
+static uint8_t q_lut[32768];
+static uint16_t q_pal[Q_MAX + 1];
+static uint32_t q_lo[Q_MAX + 1], q_hi[Q_MAX + 1], q_nbox, q_nent;
+
+static inline uint32_t q_comp(uint16_t c, uint32_t axis)
+{
+  return axis == 0 ? (c >> 10) & 31u : axis == 1 ? (c >> 5) & 31u : c & 31u;
+}
+static uint32_t q_count(uint32_t b)
+{
+  uint32_t i, t = 0;
+  for (i = q_lo[b]; i < q_hi[b]; i++)
+    t += q_hist[q_entries[i]];
+  return t;
+}
+/* splits box b at the count-weighted median of its widest axis (red before green before blue on a tie); 0 when it holds one colour */
+static int q_split(uint32_t b)
+{
+  uint32_t lo = q_lo[b], hi = q_hi[b], mn[3] = { 31, 31, 31 }, mx[3] = { 0, 0, 0 }, axis = 0, a, i, j, cut, run, total = 0;
+  uint32_t h32[32];
+  if (hi - lo < 2)
+    return 0;
+  for (i = lo; i < hi; i++)
+    for (a = 0; a < 3; a++) {
+      uint32_t v = q_comp(q_entries[i], a);
+      if (v < mn[a])
+        mn[a] = v;
+      if (v > mx[a])
+        mx[a] = v;
+    }
+  for (a = 1; a < 3; a++)
+    if (mx[a] - mn[a] > mx[axis] - mn[axis])
+      axis = a;
+  if (mx[axis] == mn[axis])
+    return 0;
+  for (i = 0; i < 32; i++)
+    h32[i] = 0;
+  for (i = lo; i < hi; i++) {
+    h32[q_comp(q_entries[i], axis)] += q_hist[q_entries[i]];
+    total += q_hist[q_entries[i]];
+  }
+  cut = mn[axis];
+  run = 0;
+  for (a = mn[axis]; a < mx[axis]; a++) { /* values up to cut go left */
+    run += h32[a];
+    cut = a;
+    if (run * 2 >= total)
+      break;
+  }
+  i = lo;
+  j = hi;
+  while (i < j) {
+    if (q_comp(q_entries[i], axis) <= cut)
+      i++;
+    else {
+      uint16_t t = q_entries[i];
+      q_entries[i] = q_entries[--j];
+      q_entries[j] = t;
+    }
+  }
+  if (i == lo || i == hi)
+    return 0;
+  q_hi[b] = i;
+  q_lo[q_nbox] = i;
+  q_hi[q_nbox] = hi;
+  q_nbox++;
+  return 1;
+}
+
+/* the 16-bit pixels in px (bit 15 set, RGB555 below, 2 bytes each, high byte first) reduced to `colours` colours in place */
+static void q_reduce(uint8_t *px, uint32_t count, uint32_t colours)
+{
+  uint32_t p, c, b;
+  if (colours < 2)
+    colours = 2;
+  if (colours > Q_MAX)
+    colours = Q_MAX;
+  for (c = 0; c < 32768; c++)
+    q_hist[c] = 0;
+  for (p = 0; p < count; p++)
+    q_hist[(px[2 * p] << 8 | px[2 * p + 1]) & 0x7fffu]++;
+  q_nent = 0;
+  for (c = 0; c < 32768; c++)
+    if (q_hist[c])
+      q_entries[q_nent++] = (uint16_t)c;
+  q_nbox = 1;
+  q_lo[0] = 0;
+  q_hi[0] = q_nent;
+  while (q_nbox < colours) {
+    uint32_t best = 0, bestCount = 0;
+    int any = 0;
+    for (b = 0; b < q_nbox; b++) {
+      uint32_t n = q_count(b);
+      if (q_hi[b] - q_lo[b] >= 2 && (!any || n > bestCount)) {
+        best = b;
+        bestCount = n;
+        any = 1;
+      }
+    }
+    if (!any)
+      break;
+    if (!q_split(best)) { /* the biggest cannot be split: the others once, the first that can */
+      int did = 0;
+      for (b = 0; b < q_nbox && !did; b++)
+        if (b != best)
+          did = q_split(b);
+      if (!did)
+        break;
+    }
+  }
+  for (b = 0; b < q_nbox; b++) {
+    uint32_t s[3] = { 0, 0, 0 }, n = 0, i;
+    for (i = q_lo[b]; i < q_hi[b]; i++) {
+      uint16_t col = q_entries[i];
+      uint32_t k = q_hist[col];
+      s[0] += q_comp(col, 0) * k;
+      s[1] += q_comp(col, 1) * k;
+      s[2] += q_comp(col, 2) * k;
+      n += k;
+      q_lut[col] = (uint8_t)b;
+    }
+    q_pal[b] = (uint16_t)(0x8000u | chs_r_udiv(s[0], n) << 10 | chs_r_udiv(s[1], n) << 5 | chs_r_udiv(s[2], n));
+  }
+  for (p = 0; p < count; p++) {
+    uint16_t v = q_pal[q_lut[(px[2 * p] << 8 | px[2 * p + 1]) & 0x7fffu]];
+    px[2 * p] = (uint8_t)(v >> 8);
+    px[2 * p + 1] = (uint8_t)v;
+  }
+}
+
+int chs_c05_rle16(const struct chs_picture *p, uint8_t colours, uint8_t *out, uint32_t max, uint8_t *scratch)
+{
+  struct wr w;
+  uint32_t i, j, W, H, PW, k, hdr = 4;
+  if (!p || !p->argb || !p->w || !p->h || !scratch || (!out && max))
+    return 0;
+  W = p->w;
+  H = p->h;
+  PW = (W + 3u) & ~3u;
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++) {
+      uint32_t v = row_px(p, i, j), a = v >> 24, px = 0x8000u;
+      if (a >= CHS_C05_ALPHA)
+        px |= (v >> 19 & 31u) << 10 | (v >> 11 & 31u) << 5 | (v >> 3 & 31u);
+      scratch[2 * (j * W + i)] = (uint8_t)(px >> 8);
+      scratch[2 * (j * W + i) + 1] = (uint8_t)px;
+    }
+  if (colours)
+    q_reduce(scratch, W * H, colours);
+  w.out = out;
+  w.max = max;
+  w.n = 0;
+  put(&w, (uint8_t)(PW >> 8));
+  put(&w, (uint8_t)PW);
+  put(&w, (uint8_t)(H >> 8));
+  put(&w, (uint8_t)H);
+  /* the pixel at column c of row j with the neighbouring pairs swapped; black beyond the picture's width */
+#define PX16(c, jj) (((c) ^ 1u) < W ? (uint32_t)(scratch[2 * ((jj) * W + ((c) ^ 1u))] << 8 | scratch[2 * ((jj) * W + ((c) ^ 1u)) + 1]) : 0x8000u)
+  for (j = 0; j < H; j++) {
+    i = 0;
+    while (i < PW) {
+      uint32_t v = PX16(i, j), n = 1;
+      while (i + n < PW && PX16(i + n, j) == v && n < 128)
+        n++;
+      if (n >= 2) {
+        put(&w, (uint8_t)(0x80 | (n - 1)));
+        put(&w, (uint8_t)(v >> 8));
+        put(&w, (uint8_t)v);
+        i += n;
+        continue;
+      }
+      n = 1;
+      while (i + n < PW && n < 128 && (i + n + 1 >= PW || PX16(i + n, j) != PX16(i + n + 1, j)))
+        n++;
+      put(&w, (uint8_t)(n - 1));
+      for (k = 0; k < n; k++) {
+        uint32_t q = PX16(i + k, j);
+        put(&w, (uint8_t)(q >> 8));
+        put(&w, (uint8_t)q);
+      }
+      i += n;
+    }
+  }
+#undef PX16
+  while ((w.n - hdr) & 3u)
+    put(&w, 0);
+  if (w.n > max)
+    return -(int)w.n;
+  for (k = hdr; k < w.n; k += 4) { /* every 4 bytes reversed */
+    uint8_t a = out[k], b = out[k + 1];
+    out[k] = out[k + 3];
+    out[k + 1] = out[k + 2];
+    out[k + 2] = b;
+    out[k + 3] = a;
+  }
+  return (int)w.n;
+}

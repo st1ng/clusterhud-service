@@ -1,0 +1,41 @@
+/* ric_sock.h - non-blocking TCP (and UDP) client of the SOME/IP back ends.
+ *
+ * On the head unit the socket functions live in libsocket.so.3 and are looked
+ * up with dlsym (docs/BUILD_RULES.md rule 6); constants and the getpeername
+ * pointer type come from src/port/chs_port.h; on a computer the system's are
+ * called. No call here blocks: connect() is started and its completion is
+ * checked on later ticks with getpeername(), which answers 0 only once the
+ * connection stands (no errno value needed for that).
+ */
+#ifndef RIC_SOCK_H
+#define RIC_SOCK_H
+
+#include <stdint.h>
+
+/* 0 when the socket functions are there, -1 when not (no libsocket). */
+int  ric_sock_load(void);
+/* Starts a connection to ip:port (host byte order). Returns the descriptor
+ * (connection in progress or made) or -1. */
+int  ric_tcp_start(uint32_t ip, uint16_t port);
+/* 1 once the connection stands, 0 while it does not (yet). */
+int  ric_tcp_connected(int fd);
+/* Bytes taken (may be fewer than n), 0 when the socket cannot take any now,
+ * -1 when the connection is broken. */
+long ric_tcp_send(int fd, const void *buf, unsigned n);
+/* Bytes read, 0 when nothing is waiting, -1 when the peer closed or the
+ * connection is broken. */
+long ric_tcp_recv(int fd, void *buf, unsigned n);
+void ric_tcp_close(int fd);
+/* The local end of a connection (ip, port in host order): 0, or -1 when not known. The picture-in-picture back end
+ * names it in its event subscription. */
+int  ric_tcp_local(int fd, uint32_t *ip, uint16_t *port);
+
+/* UDP, for the picture-in-picture back end (service discovery, the emulator's video port). A non-blocking socket, or
+ * -1. send: 1 sent, 0 the socket cannot take it now, -1 error. */
+int  ric_udp_open(void);
+int  ric_udp_send(int fd, uint32_t ip, uint16_t port, const void *buf, unsigned n);
+
+/* "a.b.c.d:port" -> ip/port in host order. 0 on success. */
+int  ric_parse_addr(const char *s, uint32_t *ip, uint16_t *port);
+
+#endif

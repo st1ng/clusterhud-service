@@ -1,0 +1,178 @@
+# Architecture
+
+clusterhud lets any app on a BMW/MINI/Toyota NBT Evo head unit show content in the instrument cluster and the head-up display, on every family, through one writer that decides who is shown where.
+
+Contract files (changed only by the maintainer, never by a package): this file, `PROTOCOL.md`, `FAMILIES.md`, `BUILD_RULES.md`, `SOURCES.md`, `include/clusterhud.h`, `src/proto/chs_wire.h`, `src/backend/backend.h`, `src/svc/arbiter.h`.
+
+## Why one writer
+
+- A cluster accepts one MOST HUDTerminal client, one SOME/IP guidance session and one picture-in-picture producer at a time. Two apps writing produce flicker, stale arrows and, on some units, a frozen display.
+- BMW's own navigation and warnings must always win, and the area must be rebuilt when they leave. Only a process that sees all output can do that.
+- The apps cannot share C++ code: NBT-AAD's daemon uses the Dinkumware runtime, HMI plugins use GNU libstdc++ 4.4.2, mm-ipod preloads use no runtime at all.
+
+## Parts
+
+```
+ app (any process)                      service process (one per head unit)
+ ┌──────────────────┐   UDP 127.0.0.1   ┌───────────────────────────────────────┐
+ │ libclusterhud.so │ ───────────────►  │ ipc ─ sessions ─ arbiter ─ prefs      │
+ │  (plain C)       │ ◄───────────────  │        │                              │
+ └──────────────────┘   /dev/shmem      │   fit (limits, text coding, RLE, H.264)│
+drawings, bitmaps, video ─────────────► │        │                              │
+                                        │   back ends: most-hudterm             │
+ /dev/shmem/clusterhud-state ◄───────── │              someip-ric  someip-pip   │
+   (readable by anyone)                 └───────────────────────────────────────┘
+```
+
+| Part | Directory | Notes |
+|---|---|---|
+| Client library `libclusterhud.so`, also `clusterhud_client.c` to compile in | `src/client` | C99, no threads, no blocking, no heap after `chs_open` |
+| Wire structs | `src/proto` | shared by client and service |
+| Service core | `src/svc` | `ipc.c`, `sessions.c`, `arbiter.c`, `prefs.c`, `state.c`, `core.c`, `main_host.c`, `main_qnx.c` |
+| Fitting | `src/render` | makes an app's drawing or picture acceptable to the unit (clip, point limits, text coding, compression); invents no picture |
+| Drawing helper `libclusterhud-draw.a` | `src/draw`, `include/clusterhud_draw.h` | optional, linked into the **app**: standard arrows, lanes and gauges as a `chs_drawing` |
+| Back ends | `src/backend/<name>` | one per transport, interface in `backend.h` |
+| Profiles | `src/profile` | data per family, from `FAMILIES.md` |
+| Maneuver tables | `src/maneuver` | iAP2 and Android Auto types → neutral maneuver |
+
+The service is `libclusterhud-svc.so`, run on the unit as `LD_PRELOAD=libclusterhud-svc.so /bin/cat` (its constructor runs the service and never returns), the pattern already used for helpers on these units. On a computer it is the plain executable `clusterhud-svc`.
+
+## Starting and stopping
+
+- `chs_open()` sends HELLO to 127.0.0.1:42890. If nothing answers within 300 ms of later `chs_poll()` calls, the library spawns the service once from `$CLUSTERHUD_HOME` (default `/var/opt/hmi/data/rw/clusterhud`) and keeps sending HELLO. It never waits.
+- The UDP port is the lock: a second service fails to bind and exits.
+- The service exits when it has had no session for 60 s, after clearing what it drew. Switch `keep` makes it stay.
+- If the service dies with content on screen, the marker left by `leave_marker()` lets `tools/chs_clear` (run by a watcher process the service starts at launch) clear the displays.
+- Switch `standalone`: the service stays up for capability questions but owns nothing; apps that still carry their own writer may then use it.
+
+## Content model
+
+**The service receives drawings; it does not draw.** How an arrow, a gauge or an effect looks is the app's decision and the app's code. The service owns the bus, the limits of each unit, and the question of who is shown.
+
+Two kinds of unit exist, and an app sends what the unit takes:
+
+| Kind | App sends | MOST clusters/HUDs | SOME/IP clusters |
+|---|---|---|---|
+| Drawing | `struct chs_drawing`: polygons in the area's units, text lines by role, bar value | sent as HUDTerminal calls after fitting (clip, point limits, tone → colour, text coding, pacing) | not taken |
+| Guidance data | `struct chs_guidance` | never drawn; used only to rank apps (near turn) | the unit draws its own arrow from the maneuver, lane, distance and road models |
+| Bitmap | ARGB8888 picture | quantised and RLE-compressed to C05 | one frame into the picture-in-picture sink |
+| Video | H.264 units or raw frames | decoded, shown as paced bitmaps (about one picture per 1–2 s) | picture-in-picture sink at the size it asks for |
+
+An app that serves both kinds of car sends guidance data always and a drawing where `chs_area_caps.installed` has `CHS_KIND_DRAWING`. Apps without a renderer link the drawing helper, which turns a `chs_guidance` or a list of gauges into a `chs_drawing` on the app's side.
+
+What "fitting" may do, and nothing more: move the drawing into the unit's coordinates; cut a polygon with too many points for the transmission type in use into several that cover the same pixels; split concave polygons for units that take only convex ones; rotate a polygon's first point off a straight edge (the MINI digital cluster stops on that); map a tone to the unit's day or night colour; encode text and fall back to another coding the unit accepts; pace the calls. Anything it cannot do without changing the picture is refused with the limit, never altered.
+
+Effects are the app's: for a fill or a blink it sends the next drawing. `chs_area_info.refresh_ms` says how long one drawing takes on this unit, so the app knows what rate is worth it.
+
+Degrading is always visible to the app: `chs_bitmap_info.video` says 1 (real sink) or 2 (paced bitmaps), `chs_area_caps.installed` lacks the kinds that cannot be shown at all.
+
+## Displays and areas
+
+Two displays (`CLUSTER`, `HUD`), three areas each:
+
+- `GUIDANCE` – arrow, street, distance, lanes.
+- `SIDE` – widgets, idle text, small pictures.
+- `MAP` – large bitmap or video.
+
+Areas are logical. Which surface carries each, and which areas cannot be up together, is profile data (`shares`, `extended_covers`). Examples: on the MINI F5x HUD `SIDE` and `MAP` are the same junction-view surface, and a bitmap in the extended box (x = -158) covers `GUIDANCE`; on G30 High guidance shows in the cluster or the HUD, never both.
+
+## Capabilities
+
+Three levels, per display and per area × kind (`struct chs_caps`):
+
+| Level | Meaning | How a back end finds it |
+|---|---|---|
+| `installed` | the unit is fitted | MOST registry has HUDTerminal 82/00 or 82/02; SOME/IP 0xB006 / 0xB009 reachable; HUD type |
+| `allowed` | coding and settings permit it | HUD coding, HUD-navigation coding bit, HUDSelection Navi flag, the iDrive "HUD navigation" setting, picture-in-picture layout, switches `off_*` |
+| `available` | can be drawn this moment | HUD status "display on", terminal set up and handles learnt, not held by BMW's own output |
+
+- `source` says whether the family was `measured` (the unit answered a probe), taken from a `profile`, or `guessed`.
+- `chs_bitmap_probe()` returns the nominal box, the allowed origin range including negative origins, the largest visible (extended) box, what each covers, formats, byte limits and the time one picture takes. Profile figures come at once; where the unit can be asked (ImageGetSize C04, both request forms) a measured answer follows and replaces them.
+- Unknown family: the generic profile for the transport, live probes filled in, everything else marked guessed.
+- Any change raises `CHS_EV_CAPS_CHANGED` and a new `generation`.
+
+`/dev/shmem/clusterhud-state` holds `struct chs_caps` (with owners filled) so a menu or a shell script can read it without a session.
+
+## Priority rule
+
+Decided by `arb_decide()` (`src/svc/arbiter.h`) for every display and area, from all live claims. In this order:
+
+1. **Standalone / off.** With `standalone`, nobody owns anything. A display switched off (`off_cluster`, `off_hud`) or an app switched off (`off_<app>`) is skipped.
+2. **Factory (level 0).** While the back end reports BMW's own output on a display, no app owns any area of it. The core sends nothing to that display – no draws, no clears, nothing queued – and on release calls `forget()` and redraws every area.
+3. **Usable.** A claim counts only for kinds that are available now and for which it has fresh content (not stale, not `CHS_NAV_INACTIVE`). Guidance is fresh for 10 s after its last call (`CHS_GUIDANCE_FRESH_MS` in `chs_wire.h`); a widget for its own `stale_ms`; a bitmap until replaced or released; video for 2 s after its last unit.
+4. **Either-or displays.** Where guidance shows on one display or the other, guidance claims count only on the display the car points at (`navi_here`).
+5. **Critical.** A claim with urgency `CRITICAL` wins its area and every area it shares a surface with.
+6. **High.** A claim with urgency `HIGH` wins its area. Guidance whose maneuver is inside the family's near distance counts as `HIGH` in `GUIDANCE` and may take `SIDE` when both cannot be up together.
+7. **User order.** `order_<display>_<area>` lists app ids, most important first. Listed apps beat unlisted ones.
+8. **Most recent.** Among equals, the claim whose content most recently became fresh wins (a phone that just started a route beats one that has been idle).
+9. **Covering.** An owner showing an extended bitmap takes the areas it covers; their own owners are pre-empted with reason "covered" unless they rank higher by rules 5–7, in which case the bitmap falls back to the nominal box.
+
+Urgency limits (applied by the core before the arbiter sees them): at most 15 s per lift, then a cool-down of equal length; `urgent_off_<app>` removes it; never above level 0.
+
+### Switches
+
+Files in `$CLUSTERHUD_HOME/prefs/`, one per key; content is the value, an absent file is "not set". Read through `chs_pref_get/set`.
+
+| Key | Value | Effect |
+|---|---|---|
+| `order_<cluster\|hud>_<guidance\|side\|map>` | app ids separated by spaces | user order for that area |
+| `off_<app>` | any | that app is never shown |
+| `off_cluster`, `off_hud` | any | the display is left to BMW |
+| `urgent_off_<app>` | any | the app's urgency is ignored |
+| `standalone` | any | the service owns nothing |
+| `keep` | any | service stays up with no session |
+| `most_tx` | `0`, `1` or `4` | forces the MOST transmission type (tests) |
+
+There are no switches for looks (fill, blink, colours): those belong to each app's own settings. The MOST back end's own keys are about the unit only: `hud_hide`, `hud_text_handles`, `hud_text_enc`, `hud_comma`, `hud_points`.
+| `family` | a family name | skips detection |
+| `log` | `0`–`2` | log level, to `/dev/shmem/clusterhud.log` |
+
+## Service core loop
+
+One thread. Every 50 ms or on a datagram:
+
+1. Read datagrams; update sessions, latest state per session (guidance, 8 widgets, bitmap and video per area).
+2. Expire leases (3 s) and stale widgets; apply urgency limits.
+3. Ask each back end for capabilities and the factory flag when it reported a change.
+4. Run `arb_decide()`. For each area whose owner or content changed: `clear()` if it lost its owner, else the matching `show_*()`; send `OWNED` / `PREEMPTED` / `RESUMED` / `FACTORY` events.
+5. `tick()` every back end; rewrite the state file if anything changed.
+
+A display may be served by two back ends at once (MOST guidance and SOME/IP picture-in-picture do not exist together today, but SOME/IP guidance and picture-in-picture do): the core routes by area and kind using each back end's `caps()`.
+
+## Back ends
+
+### most-hudterm
+
+MOST FBlock 0x82 HUDTerminal through the head unit's DSI library. Handles are learnt from BMW's navigation set-up answers and kept on disk; the family is detected from the registry, picture sizes and the handles seen.
+
+- **Transmission type 4 is the default** on every MOST profile (calls batched in function 0x300 over MOST High). Fallback to type 0 on the control channel, ack-paced, when a batch is refused or unanswered – decided once per terminal and kept with the handle map. Exceptions are profile data (6WB: bitmaps cannot ride in a batch and go as type 1). Limits reported to apps follow the type in use.
+- Factory detection: another client's picture calls (four within 3 s → yield 5 s), cover logic for warnings, HUDSelection bit 0x4000.
+
+### someip-ric
+
+SOME/IP service 0xB006 (TCP 160.48.199.96:30502). Sends the maneuver, lane, distance and road models into the factory guidance session. Written for this project from our own protocol notes and captures. Factory detection: route start/stop of BMW's navigation.
+
+### someip-pip
+
+SOME/IP 0xB009 display sink plus the video resource in the guidance session; frames go to the second display with the 84-byte header row. Used for `MAP` on G-series, Supra and Rolls-Royce.
+
+### null
+
+Accepts everything, draws nothing, records every call to a text log. Its family, sizes and factory flag are set by environment variables so host tests can play any car.
+
+## What stays in the apps
+
+The phone protocol (iAP2 route guidance, Android Auto navigation channel, AirPlay stream 111), the app's own menu, and its installer. Also every decision about looks: the app's renderer (or the drawing helper linked into it) and its settings for effects and colours. An app's adapter fills `struct chs_guidance`, and sends its own drawing or picture sized from `chs_area_info` / `chs_bitmap_probe`; the service tells it the box and limits, so it needs no table of cars.
+
+## Installing the service (rule for every app's installer)
+
+The service is not installed on its own. Every app that uses clusterhud ships it and its installer puts it in, so the first app installed brings the service and later apps share it.
+
+- **Hard dependency:** an app that can use clusterhud installs it in every install mode, whether or not that mode sends anything through it yet; its package is incomplete without the service files and its installer refuses to run without them.
+- **What is shipped:** `libclusterhud-svc.so` and `clusterhud.version` (one line, `major.minor.patch`, from `VERSION` in this repository; `build.sh` writes both into `plugin/`). An app copies the two files into its own package prebuilt.
+- **Where:** `$CLUSTERHUD_HOME` (default `/var/opt/hmi/data/rw/clusterhud`), on the node where the app's client runs: `libclusterhud-svc.so`, `version`, `prefs/`, `users/`.
+- **Install:** create the home and `prefs/`; write the empty file `users/<app_id>`; copy the service only when none is there or the installed `version` is lower than the shipped one (compare the three numbers; an unreadable version counts as lower). Never put an older one over a newer one. Existing `prefs/` are never touched.
+- **After replacing:** a running service is the old one. The installer stops it: the service writes its process id as decimal text to `/dev/shmem/clusterhud-pid` at start and removes the file when it ends; the installer sends that process SIGTERM after checking it is a `/bin/cat` (the service's host process), and the service then clears what it has on screen and exits; clients see `CHS_EV_RESTARTED` when the next call starts the new one. With no way to stop it, a reboot does the same and the installer says so.
+- **Uninstall:** remove `users/<app_id>`. Only when `users/` is then empty: stop the service and remove the home with its prefs. Otherwise leave everything.
+- **Status:** an installer's status output shows the installed version and the apps in `users/`.
+- The service file is the same for every app and every family; nothing in it is app-specific.

@@ -1,0 +1,699 @@
+/* most.c - the most-hudterm back end: chs_backend_most.
+ *
+ * Displays map to HUDTerminal instances through the profile (display[d].most_inst: 0x00 or 0x02); a terminal serves one display.
+ * Kept state in $CLUSTERHUD_HOME/state/: most_family, most_handles_00/_02, most_tx_00/_02, most_texts_00, most_marker.
+ *
+ * The back end draws nothing of its own: it shows the apps' drawings (draw.c), fitted to the unit. Its prefs are about the unit only
+ * (looks - fill, blink, colours, outlines - are the apps' settings). Read at open (env.pref); the first two are docs/ARCHITECTURE.md's,
+ * the hud_* ones carried over from nbtevo-carplay-advanced 1.5.2 with the same names and values:
+ *   family            the family by name (a profile of src/profile), no detection
+ *   most_tx           0, 1 or 4: that transmission type always, no probation and no fallback
+ *   hud_comma         set: a comma in the distance stays a comma (else a point)
+ *   hud_points        "<n>", 3..98: at most n points per polygon instead of the profile's figure (test switch; reported in area_info)
+ *   hud_hide          "<handle> ...": up to 8 handles hidden with every picture (an F30 6WB's own bar 0x15 0x16)
+ *   hud_text_enc      utf16 / utf8 / latin: that text coding always; roman: Hangul romanised from the start
+ *   hud_text_handles  "<street> <distance> <unit>": the text handles instead of the profile's or learnt ones
+ */
+#include "most_int.h"
+
+#define DEFAULT_HOME "/var/opt/hmi/data/rw/clusterhud"
+#define COMP_BYTES (160u * 1024u)    /* one compressed picture per terminal: the 6WB's slot is 135,540 bytes */
+#define SCRATCH_BYTES (512u * 1024u) /* rle32 of the 6WB's 482 x 211 extended box needs 406,808 */
+
+static struct most_ctx g_ctx;
+static struct most_call g_queue[2][MOST_QUEUE];
+static struct most_link *g_next_link;
+
+void chs_most_use_link(struct most_link *l) { g_next_link = l; }
+
+/* ---- helpers ---------------------------------------------------------------------------------------------------------- */
+
+void most_changed(struct most_ctx *c, uint32_t what) { c->pending_chg |= what; }
+
+/* the core's clock, else the monotonic clock (the clear helper runs without a core) */
+uint32_t most_now(struct most_ctx *c)
+{
+  struct timespec ts;
+  if (c->env.now_ms) return c->env.now_ms();
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (uint32_t)ts.tv_sec * 1000u + (uint32_t)ts.tv_nsec / 1000000u;
+}
+
+int most_pref_word(struct most_ctx *c, const char *key, char *w, unsigned n)
+{
+  unsigned i = 0;
+  w[0] = 0;
+  if (!c->env.pref || c->env.pref(key, w, n) != 0) {
+    w[0] = 0;
+    return -1;
+  }
+  while (w[i] && w[i] != '\n' && w[i] != '\r') i++;
+  w[i] = 0;
+  return 0;
+}
+
+/* up to max numbers (decimal or 0x hex) from a switch; returns how many, -1 when not set */
+int most_pref_num(struct most_ctx *c, const char *key, uint32_t *v, unsigned max)
+{
+  char b[96];
+  const char *q = b;
+  unsigned k = 0;
+  if (!c->env.pref || c->env.pref(key, b, sizeof b) != 0) return -1;
+  while (*q && k < max) {
+    if (*q >= '0' && *q <= '9') {
+      uint32_t x = 0;
+      if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X')) {
+        for (q += 2;; q++) {
+          int h = *q >= '0' && *q <= '9' ? *q - '0' : *q >= 'a' && *q <= 'f' ? *q - 'a' + 10 : *q >= 'A' && *q <= 'F' ? *q - 'A' + 10 : -1;
+          if (h < 0) break;
+          x = x << 4 | (uint32_t)h;
+        }
+      } else {
+        while (*q >= '0' && *q <= '9') x = x * 10 + (uint32_t)(*q++ - '0');
+      }
+      v[k++] = x;
+    } else {
+      q++;
+    }
+  }
+  return (int)k;
+}
+
+const struct chs_profile_display *most_pd(struct most_ctx *c, const struct most_term *t)
+{
+  if (!c->prof || t->disp >= CHS_DISPLAYS) return 0;
+  return &c->prof->display[t->disp];
+}
+
+/* Points in one AddPolygon: the profile's figure for the type in use (FAMILIES.md: 40 in a batch, 96 on the control channel, as 1.5.2;
+ * mini-digital 10; chs_profile_poly_points, shared with the null back end), the switch hud_points over it; at most 98 (6 + 4 * 98
+ * bytes: one record of at most MOST_REC_MAX). */
+uint16_t most_poly_points(struct most_ctx *c, struct most_term *t)
+{
+  if (c->pts_pref) return c->pts_pref > 98 ? 98 : c->pts_pref;
+  return chs_profile_poly_points(most_pd(c, t), term_tx(c, t));
+}
+
+static const struct chs_profile_area *area_of(struct most_ctx *c, struct most_term *t, uint8_t area)
+{
+  const struct chs_profile_display *pd = most_pd(c, t);
+  return pd && area < CHS_AREAS ? &pd->area[area] : 0;
+}
+
+/* Polygons in one picture: the profile's figure, at most what a drawing holds (CHS_DRAW_POLYS; with a colour change before each that
+ * is at most 2 x 64 + the dozen calls around them, within the queue of MOST_QUEUE calls). Only GUIDANCE takes polygons: frame 3's
+ * pictures (SIDE, MAP) are bitmaps. */
+uint16_t most_poly_count(struct most_ctx *c, struct most_term *t, uint8_t area)
+{
+  return chs_profile_poly_count(most_pd(c, t), area);
+}
+
+/* The shapes the profile says the unit takes (every MOST profile names them: 1.5.2's whole filled polygons, kind 3, concave as they
+ * come; CHS_POLY_OUTLINE where the unit draws AddPolygon kind 2 - on a 6WB always grey, CHS_QUIRK_KIND2_GREY). */
+uint8_t most_poly_flags(struct most_ctx *c, struct most_term *t, uint8_t area)
+{
+  const struct chs_profile_area *pa = area_of(c, t, area);
+  if (!most_poly_count(c, t, area)) return 0;
+  return pa->poly_flags;
+}
+
+/* The text lines a drawing may fill: the profile's roles that have a handle on this terminal (learnt, kept, switch or profile). */
+uint8_t most_text_roles(struct most_ctx *c, struct most_term *t, uint8_t area)
+{
+  const struct chs_profile_area *pa = area_of(c, t, area);
+  uint8_t r = 0, have;
+  if (!pa || !(pa->kinds & CHS_KIND_DRAWING)) return 0;
+  if (area == CHS_AREA_GUIDANCE)
+    have = (uint8_t)((t->map.street ? 1u << CHS_TEXT_ROAD : 0) | (t->map.dist ? 1u << CHS_TEXT_DISTANCE : 0) |
+                     (t->map.unit ? 1u << CHS_TEXT_UNIT : 0));
+  else if (area == CHS_AREA_SIDE)
+    have = (uint8_t)((t->names.side[0] ? 1u << CHS_TEXT_LINE1 : 0) | (t->names.side[1] ? 1u << CHS_TEXT_LINE2 : 0));
+  else
+    have = 0;
+  r = pa->text_roles & have;
+  return r;
+}
+
+/* The distance bar a drawing's bar value goes to: where the profile says the unit shows it (bmw-6wb: 0x227 on 0x35), on the set-up's
+ * bar when one was learnt, else the profile's. 0: no bar here (CHS_QUIRK_NO_BAR: the F54 takes it and shows nothing). */
+uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t)
+{
+  const struct chs_profile_area *pa = area_of(c, t, CHS_AREA_GUIDANCE);
+  const struct chs_profile_handles *h;
+  if (!pa || !pa->bar || (c->prof->quirks & CHS_QUIRK_NO_BAR)) return 0;
+  if (t->map.bar) return t->map.bar;
+  h = most_handles(c, t);
+  return h ? h->bar[0] : 0;
+}
+
+/* The picture buffer a GUIDANCE drawing may use, in its own pixels: as measured (C04 on buffer A; not on the 6WB cluster, whose plane
+ * has its own mapping), else the profile's, else the smallest that holds the arrow box (guessed: the 6WA "170x120 or larger"). */
+void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t *h, uint8_t *src)
+{
+  const struct chs_profile_area *pa = area_of(c, t, CHS_AREA_GUIDANCE);
+  if (t->buf_w && t->buf_h && !(c->set6wb && t->inst != 2)) {
+    *w = t->buf_w;
+    *h = t->buf_h;
+    *src = CHS_SRC_MEASURED;
+  } else if (pa && pa->buf_w && pa->buf_h) {
+    *w = pa->buf_w;
+    *h = pa->buf_h;
+    *src = t->box_src == CHS_SRC_GUESSED ? CHS_SRC_GUESSED : CHS_SRC_PROFILE;
+  } else {
+    int32_t x1 = (int32_t)t->box.x + t->box.w, y1 = (int32_t)t->box.y + t->box.h;
+    *w = (uint16_t)(x1 > 0 ? x1 : 0);
+    *h = (uint16_t)(y1 > 0 ? y1 : 0);
+    *src = t->box_src == CHS_SRC_PROFILE && pa && pa->box.w ? CHS_SRC_PROFILE : CHS_SRC_GUESSED;
+  }
+}
+
+/* The default handles of a terminal: its display's in the profile (the display bound to it, else the one with its instance), else the
+ * 6WA's (or the 6WB's in the 6WB layout) for a family without them (chs_profile_handles_of, shared with the null back end). */
+const struct chs_profile_handles *most_handles(struct most_ctx *c, const struct most_term *t)
+{
+  return chs_profile_handles_of(c->prof, t->disp, t->inst, c->set6wb);
+}
+
+/* a terminal with nothing learnt or kept: the profile's handles */
+void most_term_defaults(struct most_ctx *c, struct most_term *t)
+{
+  const struct chs_profile_handles *h = most_handles(c, t);
+  most_map_defaults(&t->map, h);
+  most_names_of(&t->map, h, &t->names);
+  t->visible = t->map.bufB;
+}
+
+struct most_term *most_term_of_display(struct most_ctx *c, uint8_t d)
+{
+  unsigned i;
+  if (d >= CHS_DISPLAYS) return 0;
+  for (i = 0; i < 2; i++)
+    if (c->term[i].disp == d) return &c->term[i];
+  return 0;
+}
+
+static uint8_t slot_of(uint8_t inst) { return inst == 2 ? 1 : 0; }
+
+/* Displays to terminals. A display's instance missing from the registry while the other one is there: that one is drawn on
+ * (hud.h: "no 82/00 but an 82/02"). */
+void most_bind_terms(struct most_ctx *c)
+{
+  unsigned d, i;
+  for (i = 0; i < 2; i++) c->term[i].disp = 0xFF;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    const struct chs_profile_display *pd = &c->prof->display[d];
+    uint8_t s;
+    struct most_term *t;
+    if (pd->transport != CHS_TRANSPORT_MOST || (pd->most_inst != 0 && pd->most_inst != 2)) continue;
+    s = slot_of(pd->most_inst);
+    if (c->link->registry && !c->link->host_of[s] && c->link->host_of[1 - s] && c->term[1 - s].disp == 0xFF) s = (uint8_t)(1 - s);
+    t = &c->term[s];
+    if (t->disp != 0xFF) continue;
+    t->disp = (uint8_t)d;
+    t->used = 1;
+    t->pace_ms = pd->pace_ms;
+    if (!t->tx_kept) {
+      t->tx = pd->most_tx == 0xFF ? 4 : pd->most_tx;
+      t->tx_state = TXS_PROBE;
+    }
+    if (t->box_src != CHS_SRC_MEASURED) {
+      const struct chs_box *b = &pd->area[CHS_AREA_GUIDANCE].box;
+      if (b->w && b->h) {
+        t->box = *b;
+        /* a guess of the profile's (the 6WB HUD's "?" box, the documented guess of profile_internal.h) is reported as such */
+        t->box_src = pd->area[CHS_AREA_GUIDANCE].src ? pd->area[CHS_AREA_GUIDANCE].src : CHS_SRC_PROFILE;
+      } else {
+        /* no box in the profile (generic-most, bmw-l6bo, the 6WA's HUD): the 6WA cluster's (70,20)-(170,120), as hud.h drew in,
+         * until a measurement fits one */
+        const struct chs_profile *wa = chs_profile_find("bmw-6wa");
+        if (wa) t->box = wa->display[CHS_DISPLAY_CLUSTER].area[CHS_AREA_GUIDANCE].box;
+        t->box_src = CHS_SRC_GUESSED;
+      }
+    }
+  }
+  for (i = 0; i < 2; i++) c->term[i].host = c->link->host_of[i];
+}
+
+void most_set_profile(struct most_ctx *c, const struct chs_profile *p, uint8_t source, const char *why)
+{
+  unsigned i;
+  int changed_family = c->prof != p && !(c->prof == &c->gen && p && chs_seq(p->family, c->gen.family));
+  if (!p) return;
+  if (chs_seq(p->family, "generic-most")) {
+    c->gen = *p;
+    p = &c->gen;
+  }
+  c->prof = p;
+  c->source = source;
+  c->set6wb = (uint8_t)chs_seq(p->family, "bmw-6wb");
+  most_log(c, 1, "most: family %s (%s, %s)", p->family,
+           source == CHS_SRC_MEASURED ? "measured" : source == CHS_SRC_PROFILE ? "profile" : "guessed", why);
+  for (i = 0; i < 2; i++) {
+    struct most_term *t = &c->term[i];
+    /* CHS_QUIRK_TEXT_FIRST: the family's frames 11-13 layout (hudhandles.h textFirst), known before the set-up shows it: the
+     * picture buffers are the set-up's fifth and sixth pictures */
+    t->learn.text_first_known = (uint8_t)((p->quirks & CHS_QUIRK_TEXT_FIRST) != 0);
+    if (t->learn.text_first_known && !t->learn.pics) t->learn.text_first = 1;
+        if (changed_family && (t->shown || t->side_shown)) { /* the layout changed under it: drawn again (hud.h redrawSoon) */
+      draw_forget(c, t);
+      t->redraw_due = 1;
+    }
+    if (t->box_src == CHS_SRC_GUESSED) t->box_src = 0;
+  }
+  most_bind_terms(c);
+  for (i = 0; i < 2; i++)
+    if (c->term[i].disp < CHS_DISPLAYS && c->term[i].map_known < 2) {
+      if (!c->term[i].map_known) { /* the family's handles (a guess replaced, or the 6WB layout), the text switches over them */
+        most_term_defaults(c, &c->term[i]);
+        term_text_override(c, &c->term[i]);
+      }
+      c->term[i].measure_due = 1;
+    }
+  if (source == CHS_SRC_MEASURED && !c->family_fixed) {
+    char t[48];
+    chs_scopy(t, p->family, sizeof t);
+    chs_scat(t, " measured\n", sizeof t);
+    most_state_write(c, "most_family", t);
+  }
+  most_changed(c, CHS_CHG_CAPS);
+}
+
+static void read_prefs(struct most_ctx *c)
+{
+  char w[24];
+  uint32_t v[2];
+  int i;
+  c->pref_tx = -1;
+  if (!most_pref_word(c, "most_tx", w, sizeof w) && (w[0] == '0' || w[0] == '1' || w[0] == '4') && !w[1]) {
+    c->pref_tx = (int8_t)(w[0] - '0');
+    most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
+  }
+  /* hud_fill, hud_blink, hud_colour, hud_outline, hud_convex and hud_box of 1.5.2 are about looks: the apps' settings now */
+  c->comma = (uint8_t)(most_pref_word(c, "hud_comma", w, sizeof w) == 0);
+  c->pts_pref = 0;
+  if (most_pref_num(c, "hud_points", v, 1) == 1 && v[0] >= 3 && v[0] <= 98) {
+    c->pts_pref = (uint16_t)v[0];
+    most_log(c, 1, "most: at most %u points per polygon (switch hud_points)", (unsigned)v[0]);
+  }
+  for (i = 0; i < 2; i++) c->term[i].enc_fixed = -1;
+  if (!most_pref_word(c, "hud_text_enc", w, sizeof w)) {
+    int8_t e = -1;
+    if (w[0] == 'u' && w[3] == '1') e = 0;          /* utf16 */
+    else if (w[0] == 'u' && w[3] == '8') e = 1;     /* utf8 */
+    else if (w[0] == 'u' && w[4] == '1') e = 0;     /* utf-16 */
+    else if (w[0] == 'u' && w[4] == '8') e = 1;     /* utf-8 */
+    else if (w[0] == 'l' || w[0] == 'i') e = 2;     /* latin, iso */
+    else if (w[0] == 'r') c->term[0].roman = c->term[1].roman = 2;
+    c->term[0].enc_fixed = c->term[1].enc_fixed = e;
+  }
+}
+
+/* ---- the interface ---------------------------------------------------------------------------------------------------- */
+
+static int most_open(const struct chs_env *env, void **ctx)
+{
+  struct most_ctx *c = &g_ctx;
+  const char *home;
+  unsigned i;
+  if (c->opened) return -1;
+  memset(c, 0, sizeof *c);
+  if (env) c->env = *env;
+  home = getenv("CLUSTERHUD_HOME");
+  chs_scopy(c->home, home && *home ? home : DEFAULT_HOME, sizeof c->home);
+  c->night = -1;
+  for (i = 0; i < 2; i++) {
+    c->term[i].q = g_queue[i];
+    term_init(c, &c->term[i], (uint8_t)i);
+  }
+  c->link = g_next_link ? g_next_link : most_link_default();
+  g_next_link = 0;
+  if (!c->link || c->link->open(c->link, &c->env) != 0) {
+    most_log(c, 1, "most: no MOST service (%s)", c->link ? c->link->name : "no link");
+    return -1;
+  }
+  if (!c->comp) {
+    c->comp_n = COMP_BYTES;
+    c->comp = (uint8_t *)malloc(2 * COMP_BYTES);
+    c->scratch = (uint8_t *)malloc(SCRATCH_BYTES);
+    c->scratch_n = c->scratch ? SCRATCH_BYTES : 0;
+    if (!c->comp) c->comp_n = 0;
+  }
+  read_prefs(c);
+  c->clear_only = (uint8_t)(g_most_clear_mode != 0);
+  detect_start(c);
+  c->opened = 1;
+  most_log(c, 1, "most: open over %s", c->link->name);
+  *ctx = c;
+  return 0;
+}
+
+static void most_close(void *ctx)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  uint32_t t0 = most_now(c);
+  unsigned i, k;
+  /* a brief flush of what is queued (the core's last clear()), at most 300 ms */
+  for (k = 0; k < 60 && chs_since(most_now(c), t0) < 300; k++) {
+    struct most_rx rx;
+    int busy = 0;
+    while (c->link->poll(c->link, &rx)) term_on_rx(c, &rx);
+    for (i = 0; i < 2; i++) {
+      term_pump(c, &c->term[i]);
+      if (c->term[i].qn) busy = 1;
+    }
+    if (!busy) break;
+    usleep(5000);
+  }
+  most_state_unlink(c, "most_marker");
+  c->link->close(c->link);
+  free(c->comp);
+  free(c->scratch);
+  c->comp = c->scratch = 0;
+  c->opened = 0;
+}
+
+static void most_tick(void *ctx)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_rx rx;
+  unsigned i, round;
+  if (!c->attached_logged && c->link->registered) {
+    c->attached_logged = 1;
+    most_log(c, 1, "most: MOST client registered, device %04x", c->link->self);
+  }
+  if (c->link->registry && (c->term[0].host != c->link->host_of[0] || c->term[1].host != c->link->host_of[1])) {
+    most_log(c, 1, "most: registry: 82/00 at %04x, 82/02 at %04x", c->link->host_of[0], c->link->host_of[1]);
+    most_bind_terms(c);
+    most_changed(c, CHS_CHG_CAPS);
+  }
+  for (round = 0; round < 8; round++) {
+    int n = 0;
+    while (c->link->poll(c->link, &rx)) {
+      term_on_rx(c, &rx);
+      n++;
+    }
+    detect_step(c);
+    factory_step(c);
+    for (i = 0; i < 2; i++) {
+      draw_step(c, &c->term[i]);
+      term_pump(c, &c->term[i]);
+    }
+    if (!n) break;
+  }
+  if (c->pending_chg && c->env.changed) {
+    uint32_t w = c->pending_chg;
+    c->pending_chg = 0;
+    c->env.changed(c->env.core, w);
+  }
+}
+
+static uint8_t available(struct most_ctx *c, struct most_term *t)
+{
+  return (uint8_t)(t && t->host && c->link->registered && (c->det == DET_DONE || c->det == DET_GUESS) && t->tx_state != TXS_FAILED);
+}
+
+static void most_caps(void *ctx, struct chs_caps *caps)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  unsigned d, a;
+  chs_scopy(caps->family, c->prof->family, sizeof caps->family);
+  if (c->night >= 0) caps->night = (uint8_t)c->night;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    const struct chs_profile_display *pd = &c->prof->display[d];
+    struct chs_display_caps *dc = &caps->display[d];
+    struct most_term *t = most_term_of_display(c, (uint8_t)d);
+    uint8_t av, any = 0;
+    if (pd->transport != CHS_TRANSPORT_MOST || !t) continue;
+    if (c->link->registry && !t->host) continue; /* the registry is known and has no terminal for it: not installed */
+    av = available(c, t);
+    for (a = 0; a < CHS_AREAS; a++) {
+      struct chs_area_caps *ac = &dc->area[a];
+      /* video_* are not offered on MOST; guidance as data is never drawn here (the apps send drawings) */
+      uint8_t k = pd->area[a].kinds & (uint8_t)~(CHS_KIND_VIDEO | CHS_KIND_GUIDANCE);
+      ac->installed = k;
+      ac->allowed = k;
+      ac->available = av ? k : 0;
+      ac->shares = pd->area[a].shares;
+      any |= k;
+    }
+    dc->installed = (uint8_t)(any != 0);
+    dc->allowed = dc->installed;
+    dc->available = (uint8_t)(dc->installed && av);
+    dc->transport = CHS_TRANSPORT_MOST;
+    dc->most_tx = term_tx(c, t);
+    dc->factory = t->factory_last;
+    dc->source = c->source;
+    dc->either_or = pd->either_or;
+    dc->width = pd->width;
+    dc->height = pd->height;
+  }
+}
+
+static const struct chs_profile *most_profile(void *ctx) { return ((struct most_ctx *)ctx)->prof; }
+
+/* What a drawing may be here. GUIDANCE: the whole picture buffer (polygons, the frame's three texts, the bar where the unit shows it),
+ * BMW's arrow box as a hint, the limits of the transmission type in use (they change when it falls back: CHS_CHG_CAPS). SIDE: frame
+ * 3's texts (its pictures are bitmaps: no polygons). Never GUIDANCE as data: this unit draws nothing by itself. */
+/* Starts from what the profile says (chs_profile_area_info: the same figures the null back end reports for this family) and puts in
+ * what this terminal has measured or learnt: the buffer and arrow box, the text handles, the bar, the limits of the type in use. */
+static int most_area_info(void *ctx, uint8_t d, uint8_t a, struct chs_area_info *out)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  const struct chs_profile_display *pd;
+  const struct chs_profile_area *pa;
+  struct most_term *t;
+  unsigned i, r;
+  uint8_t src;
+  if (d >= CHS_DISPLAYS || a >= CHS_AREAS) return CHS_E_ARG;
+  t = most_term_of_display(c, d);
+  if (!t) return CHS_E_UNSUPPORTED;
+  pd = &c->prof->display[d];
+  pa = &pd->area[a];
+  chs_profile_area_info(c->prof, d, a, out);
+  out->installed = pa->kinds & (uint8_t)~(CHS_KIND_VIDEO | CHS_KIND_GUIDANCE);
+  out->allowed = out->installed;
+  out->available = available(c, t) ? out->installed : 0;
+  src = c->source;
+  if (!(out->installed & CHS_KIND_DRAWING)) {
+    out->source = src;
+    return CHS_OK;
+  }
+  if (a == CHS_AREA_GUIDANCE) {
+    uint8_t bsrc;
+    most_buffer(c, t, &out->width, &out->height, &bsrc);
+    src = bsrc == CHS_SRC_MEASURED ? bsrc : t->box_src ? t->box_src : c->source;
+    out->arrow = t->box;
+    out->bar = (uint8_t)(most_bar_handle(c, t) != 0);
+  }
+  /* a palette picked by coding the head unit cannot read is never more than a guess, whatever was measured */
+  if (out->colours && pd->palette_src == CHS_SRC_GUESSED) src = CHS_SRC_GUESSED;
+  out->source = src;
+  out->text_roles = most_text_roles(c, t, a);
+  for (r = out->text_roles, i = 0; r; r >>= 1) i += r & 1u;
+  out->text_slots = pa->text_slots ? pa->text_slots : (uint8_t)i;
+  out->poly_flags = most_poly_flags(c, t, a);
+  out->poly_count = most_poly_count(c, t, a);
+  out->poly_points = out->poly_count ? most_poly_points(c, t) : 0; /* limits follow the type in use */
+  out->refresh_ms = draw_refresh_ms(c, t, a);
+  return CHS_OK;
+}
+
+static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, struct chs_bitmap_info *out)
+{
+  uint8_t tx;
+  uint32_t seg, est;
+  memset(out, 0, sizeof *out);
+  if (!b->supported) return;
+  out->supported = 1;
+  out->source = CHS_SRC_PROFILE;
+  out->native_format = b->native_format;
+  out->colours = b->colours;
+  out->transparency = b->transparency;
+  out->replaces = b->replaces;
+  out->slots = b->slots;
+  out->nominal = b->nominal;
+  out->x_min = b->x_min;
+  out->y_min = b->y_min;
+  out->x_max = b->x_max;
+  out->y_max = b->y_max;
+  out->extended = b->extended;
+  out->nominal_covers = b->nominal_covers;
+  out->extended_covers = b->extended_covers;
+  out->max_picture_bytes = b->max_picture_bytes;
+  out->video = 0; /* video_* are not offered on MOST: an app sends pictures */
+  seg = bmp_seg_bytes(c, t, b, &tx);
+  out->most_tx = tx == MOST_TX_TERM ? term_tx(c, t) : tx;
+  out->max_segment_bytes = seg;
+  if (t->bmp_meas == 2) {
+    out->nominal.x = 0;
+    out->nominal.y = 0;
+    out->nominal.w = t->bmp_w;
+    out->nominal.h = t->bmp_h;
+    out->source = CHS_SRC_MEASURED;
+  }
+  if (t->bmp_calls) { /* the last picture sent */
+    out->calls_per_picture = t->bmp_calls;
+    out->ms_per_picture = t->bmp_ms;
+  } else {
+    /* an average picture compresses to about a quarter of its 16-bit size; one call a segment plus 4 to show it; the control
+     * channel takes a call about every 110 ms (the MINI: about 2 s at 18 calls, car), type 1 about 40 ms (emulated MINI: 3
+     * segments in 111 ms), a type 4 batch of two segments about 100 ms */
+    uint32_t calls, ms;
+    est = (uint32_t)out->nominal.w * out->nominal.h * (b->c05_format == 0x81 ? 4u : 2u) / 4u;
+    calls = seg ? chs_udiv(est + seg - 1, seg) + 4 : 0;
+    ms = tx == 1 ? calls * 40 : term_tx(c, t) == 4 ? calls * 50 : calls * 110;
+    out->calls_per_picture = (uint16_t)(calls > 65535 ? 65535 : calls);
+    out->ms_per_picture = (uint16_t)(ms > 65535 ? 65535 : ms);
+  }
+}
+
+static int most_bitmap_probe(void *ctx, uint8_t d, uint8_t a, struct chs_bitmap_info *out)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t;
+  const struct chs_profile_bitmap *b;
+  uint16_t surf;
+  uint8_t q[3];
+  if (d >= CHS_DISPLAYS || a >= CHS_AREAS) return CHS_E_ARG;
+  t = most_term_of_display(c, d);
+  if (!t) {
+    memset(out, 0, sizeof *out);
+    return 1;
+  }
+  b = &c->prof->display[d].area[a].bmp;
+  fill_probe(c, t, b, out);
+  if (!b->supported || t->bmp_meas >= 2) return 1;
+  if (t->bmp_meas == 1) return 0;
+  if (!available(c, t)) return 1;
+  /* ImageGetSize on the surface, both forms (the F54 answers [h], the 6WB [h][01]) */
+  surf = b->surface ? (uint16_t)b->surface : t->names.jv[0];
+  q[0] = (uint8_t)(surf >> 8);
+  q[1] = (uint8_t)surf;
+  q[2] = 1;
+  t->bmp_meas = 1;
+  t->bmp_err = 0;
+  term_call(c, t, F_GETSIZE, q, 2, MOST_TX_TERM, 0);
+  term_call(c, t, F_GETSIZE, q, 3, MOST_TX_TERM, 0);
+  term_end_group(t);
+  term_pump(c, t);
+  return 0;
+}
+
+static int most_factory_active(void *ctx, uint8_t d)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t = most_term_of_display(c, d);
+  return t ? t->factory_last : 0;
+}
+
+static int most_show_drawing(void *ctx, uint8_t d, uint8_t a, const struct chs_drawing *dr, struct chs_limit *lim)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t = most_term_of_display(c, d);
+  if (!t || a >= CHS_AREAS || !dr) return CHS_E_ARG;
+  if (!(c->prof->display[d].area[a].kinds & CHS_KIND_DRAWING)) return CHS_E_UNSUPPORTED;
+  return draw_show(c, t, a, dr, lim);
+}
+
+static int most_show_bitmap(void *ctx, uint8_t d, uint8_t a, const struct chs_picture *p, struct chs_limit *lim)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t = most_term_of_display(c, d);
+  if (!t || a >= CHS_AREAS || !p) return CHS_E_ARG;
+  if (!(c->prof->display[d].area[a].kinds & CHS_KIND_BITMAP)) return CHS_E_UNSUPPORTED;
+  if (!available(c, t)) return CHS_E_BUSY;
+  return draw_bitmap(c, t, a, p, lim);
+}
+
+static int most_video_start(void *ctx, uint8_t d, uint8_t a, const struct chs_video *v)
+{
+  (void)ctx, (void)d, (void)a, (void)v;
+  return CHS_E_UNSUPPORTED;
+}
+static int most_video_push(void *ctx, uint8_t d, uint8_t a, const struct chs_video *v)
+{
+  (void)ctx, (void)d, (void)a, (void)v;
+  return CHS_E_UNSUPPORTED;
+}
+static void most_video_stop(void *ctx, uint8_t d, uint8_t a) { (void)ctx, (void)d, (void)a; }
+
+static int most_busy(void *ctx, uint8_t d, uint8_t a)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t = most_term_of_display(c, d);
+  if (!t) return 0;
+  return t->bs.active || draw_busy(c, t, a) ? 1 : 0;
+}
+
+static void most_clear(void *ctx, uint8_t d, uint8_t a)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t = most_term_of_display(c, d);
+  if (!t || a >= CHS_AREAS) return;
+  if (a == CHS_AREA_GUIDANCE) {
+    t->have_d = 0;
+    t->draw_due = 0;
+    if (!t->side_n) t->redraw_due = 0;
+    if (t->shown || t->dirty) draw_clear(c, t);
+  } else {
+    if (a == CHS_AREA_SIDE && (t->side_shown || t->side_n)) draw_side_clear(c, t);
+    draw_bitmap_clear(c, t, a);
+  }
+  if (!t->shown && !t->side_shown && !t->bmp_shown[0] && !t->bmp_shown[1] && !t->bmp_shown[2]) t->dirty = 0;
+  term_pump(c, t);
+}
+
+static void most_forget(void *ctx, uint8_t d)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_term *t = most_term_of_display(c, d);
+  if (t) draw_forget(c, t);
+}
+
+/* What tools/most_clear needs if the service dies: per terminal drawn on, its instance, device and handles. */
+static void most_leave_marker(void *ctx)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  char m[200];
+  unsigned i, n = 0;
+  m[0] = 0;
+  for (i = 0; i < 2; i++) {
+    const struct most_term *t = &c->term[i];
+    char line[96];
+    unsigned k;
+    if (t->disp >= CHS_DISPLAYS || !t->host) continue;
+    k = chs_scopy(line, "most ", sizeof line);
+    k += chs_dec(line + k, t->inst);
+    line[k++] = ' ';
+    k += chs_dec(line + k, t->host);
+    line[k++] = ' ';
+    line[k] = 0;
+    most_map_format(&t->map, line + k, sizeof line - k);
+    chs_scat(m, line, sizeof m);
+    n++;
+  }
+  if (n) most_state_write(c, "most_marker", m);
+}
+
+const struct chs_backend chs_backend_most = {
+  .name = "most-hudterm",
+  .open = most_open,
+  .close = most_close,
+  .tick = most_tick,
+  .caps = most_caps,
+  .profile = most_profile,
+  .area_info = most_area_info,
+  .bitmap_probe = most_bitmap_probe,
+  .factory_active = most_factory_active,
+  .show_guidance = 0, /* guidance data is never drawn on MOST: the apps send drawings */
+  .show_drawing = most_show_drawing,
+  .show_bitmap = most_show_bitmap,
+  .video_start = most_video_start,
+  .video_push = most_video_push,
+  .video_stop = most_video_stop,
+  .busy = most_busy,
+  .clear = most_clear,
+  .forget = most_forget,
+  .navi_here = 0,
+  .leave_marker = most_leave_marker,
+};

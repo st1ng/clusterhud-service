@@ -1,0 +1,229 @@
+/* ric_sock.c - the sockets of the SOME/IP back ends (see ric_sock.h).
+ *
+ * Constants (SOCK_STREAM, SOCK_DGRAM, MSG_DONTWAIT, EAGAIN, EWOULDBLOCK, O_NONBLOCK) and the getpeername pointer type
+ * come from src/port/chs_port.h, with its verification marks. On the head unit the functions are looked up in
+ * libsocket.so.3 with dlsym: socket, connect, send, recv, getpeername as that header notes; sendto and getsockname
+ * (only the picture-in-picture back end uses them) are the BSD calls of the same library, unverified [U] - when they
+ * are missing only UDP and the local address fail, TCP keeps working.
+ *
+ * SIGPIPE: a send on a connection the cluster reset raises SIGPIPE on a BSD stack. On the computer it is switched off
+ * per socket (SO_NOSIGPIPE / MSG_NOSIGNAL); on the unit the service ignores SIGPIPE at start (src/svc/core.c).
+ */
+#include "../../port/chs_port.h"
+#include "ric_sock.h"
+
+typedef int (*chs_getsockname_fn)(int, void *, unsigned *);
+
+static struct {
+  int  (*socket_)(int, int, int);
+  int  (*connect_)(int, const void *, unsigned);
+  long (*send_)(int, const void *, size_t, int);
+  long (*recv_)(int, void *, size_t, int);
+  long (*sendto_)(int, const void *, size_t, int, const void *, unsigned);
+  chs_getpeername_fn getpeername_;
+  chs_getsockname_fn getsockname_;
+  int  ready;
+} K;
+
+#ifdef CHS_HOST
+static int h_socket(int a, int b, int c) { return socket(a, b, c); }
+static int h_connect(int fd, const void *sa, unsigned n) { return connect(fd, (const struct sockaddr *)sa, (socklen_t)n); }
+static long h_send(int fd, const void *b, size_t n, int fl)
+{
+#ifdef MSG_NOSIGNAL
+  fl |= MSG_NOSIGNAL;
+#endif
+  return (long)send(fd, b, n, fl);
+}
+static long h_recv(int fd, void *b, size_t n, int fl) { return (long)recv(fd, b, n, fl); }
+static long h_sendto(int fd, const void *b, size_t n, int fl, const void *sa, unsigned sl)
+{
+  return (long)sendto(fd, b, n, fl, (const struct sockaddr *)sa, (socklen_t)sl);
+}
+static int h_getpeername(int fd, void *sa, unsigned *n)
+{
+  socklen_t l = (socklen_t)*n;
+  int r = getpeername(fd, (struct sockaddr *)sa, &l);
+  *n = (unsigned)l;
+  return r;
+}
+static int h_getsockname(int fd, void *sa, unsigned *n)
+{
+  socklen_t l = (socklen_t)*n;
+  int r = getsockname(fd, (struct sockaddr *)sa, &l);
+  *n = (unsigned)l;
+  return r;
+}
+#endif
+
+int ric_sock_load(void)
+{
+  if (K.ready) return 0;
+#ifdef CHS_HOST
+  K.socket_ = h_socket;
+  K.connect_ = h_connect;
+  K.send_ = h_send;
+  K.recv_ = h_recv;
+  K.sendto_ = h_sendto;
+  K.getpeername_ = h_getpeername;
+  K.getsockname_ = h_getsockname;
+#else
+  {
+    void *h = dlopen(CHS_LIBSOCKET, RTLD_NOW);
+    if (!h) return -1;
+    *(void **)&K.socket_ = dlsym(h, "socket");
+    *(void **)&K.connect_ = dlsym(h, "connect");
+    *(void **)&K.send_ = dlsym(h, "send");
+    *(void **)&K.recv_ = dlsym(h, "recv");
+    *(void **)&K.getpeername_ = dlsym(h, "getpeername");
+    if (!K.socket_ || !K.connect_ || !K.send_ || !K.recv_ || !K.getpeername_) return -1;
+    *(void **)&K.sendto_ = dlsym(h, "sendto");           /* [U] may stay NULL: UDP then fails */
+    *(void **)&K.getsockname_ = dlsym(h, "getsockname"); /* [U] */
+  }
+#endif
+  K.ready = 1;
+  return 0;
+}
+
+/* errno says "try again later" */
+static int again(void)
+{
+  int e = errno;
+  return e == EAGAIN || e == EWOULDBLOCK || e == EINTR;
+}
+
+static int nonblock(int fd)
+{
+  int fl = fcntl(fd, F_GETFL, 0);
+  return (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) ? -1 : 0;
+}
+
+static void nosigpipe(int fd)
+{
+#if defined(CHS_HOST) && defined(SO_NOSIGPIPE)
+  int one = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#else
+  (void)fd;
+#endif
+}
+
+int ric_tcp_start(uint32_t ip, uint16_t port)
+{
+  struct chs_sockaddr_in sa;
+  int fd;
+  if (ric_sock_load() < 0) return -1;
+  fd = K.socket_(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  if (nonblock(fd) < 0) {
+    close(fd);
+    return -1;
+  }
+  nosigpipe(fd);
+  chs_sa_set(&sa, ip, port);
+  /* 0: made at once (loopback); -1: in progress or failed - both are found out by ric_tcp_connected() and its time-out */
+  (void)K.connect_(fd, &sa, sizeof sa);
+  return fd;
+}
+
+int ric_tcp_connected(int fd)
+{
+  struct chs_sockaddr_in sa;
+  unsigned n = sizeof sa;
+  if (fd < 0) return 0;
+  return K.getpeername_(fd, &sa, &n) == 0;
+}
+
+int ric_tcp_local(int fd, uint32_t *ip, uint16_t *port)
+{
+  struct chs_sockaddr_in sa;
+  unsigned n = sizeof sa;
+  if (fd < 0 || !K.getsockname_ || K.getsockname_(fd, &sa, &n) != 0) return -1;
+  chs_sa_get(&sa, ip, port);
+  return 0;
+}
+
+long ric_tcp_send(int fd, const void *buf, unsigned n)
+{
+  long r;
+  if (fd < 0) return -1;
+  if (n == 0) return 0;
+  r = K.send_(fd, buf, n, MSG_DONTWAIT);
+  if (r >= 0) return r;
+  return again() ? 0 : -1;
+}
+
+long ric_tcp_recv(int fd, void *buf, unsigned n)
+{
+  long r;
+  if (fd < 0) return -1;
+  r = K.recv_(fd, buf, n, MSG_DONTWAIT);
+  if (r > 0) return r;
+  if (r == 0) return -1; /* orderly close by the cluster */
+  return again() ? 0 : -1;
+}
+
+void ric_tcp_close(int fd)
+{
+  if (fd >= 0) close(fd);
+}
+
+int ric_udp_open(void)
+{
+  int fd;
+  if (ric_sock_load() < 0 || !K.sendto_) return -1;
+  fd = K.socket_(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return -1;
+  if (nonblock(fd) < 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+int ric_udp_send(int fd, uint32_t ip, uint16_t port, const void *buf, unsigned n)
+{
+  struct chs_sockaddr_in sa;
+  long r;
+  if (fd < 0 || !K.sendto_) return -1;
+  chs_sa_set(&sa, ip, port);
+  r = K.sendto_(fd, buf, n, MSG_DONTWAIT, &sa, sizeof sa);
+  if (r >= 0) return 1;
+  return again() ? 0 : -1;
+}
+
+int ric_parse_addr(const char *s, uint32_t *ip, uint16_t *port)
+{
+  uint32_t v = 0, part = 0, p = 0;
+  unsigned dots = 0, digits = 0;
+  if (!s) return -1;
+  for (; *s && *s != ':'; s++) {
+    if (*s == '.') {
+      if (!digits || part > 255 || dots >= 3) return -1;
+      v = (v << 8) | part;
+      part = 0;
+      digits = 0;
+      dots++;
+    } else if (*s >= '0' && *s <= '9') {
+      part = part * 10u + (uint32_t)(*s - '0');
+      if (part > 255) return -1;
+      digits++;
+    } else {
+      return -1;
+    }
+  }
+  if (dots != 3 || !digits || *s != ':') return -1;
+  v = (v << 8) | part;
+  s++;
+  digits = 0;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9') return -1;
+    p = p * 10u + (uint32_t)(*s - '0');
+    if (p > 65535) return -1;
+    digits++;
+  }
+  if (!digits || p == 0) return -1;
+  *ip = v;
+  *port = (uint16_t)p;
+  return 0;
+}
