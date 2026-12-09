@@ -245,30 +245,36 @@ int term_idle(const struct most_term *t)
 }
 
 /* ---- our calls, for telling them from another client's (hud.h isOurs) ----------------------------------------------------- */
-/* Our calls come back to every subscriber with the head unit's node address as the source (0x2000, not our client's): a call equal
- * (function and payload) to one of the last ones we sent is ours, not the BMW navigation (like NBT-AAD's RecentCalls). 256 of
- * them (1.3.2; 32 before): one picture can be more than 32 calls, and a late echo of its first ones looked like another client. */
-void note_sent(struct most_ctx *c, uint16_t fkt, const uint8_t *d, uint32_t n, const uint8_t *ext, uint32_t ext_n)
+/* Echoes can carry the head unit's node address (0x2000), shared by the service and BMW navigation.
+ * Match them by terminal, function and payload. One picture can contain more than 32 calls. */
+static void note_sent(struct most_ctx *c, const struct most_term *t, const struct most_call *call)
 {
   uint32_t h = 2166136261u, i;
   unsigned k = c->recent_n & 255u;
-  for (i = 0; i < n; i++) h = (h ^ d[i]) * 16777619u;
-  for (i = 0; i < ext_n; i++) h = (h ^ ext[i]) * 16777619u;
-  c->recent[k].fkt = fkt;
-  c->recent[k].n = (uint16_t)(n + ext_n);
+  for (i = 0; i < call->n; i++) h = (h ^ call->d[i]) * 16777619u;
+  for (i = 0; i < call->ext_n; i++) h = (h ^ call->ext[i]) * 16777619u;
+  c->recent[k].fkt = call->fkt;
+  c->recent[k].n = (uint16_t)(call->n + call->ext_n);
+  c->recent[k].dst = t->host;
+  c->recent[k].inst = t->inst;
   c->recent[k].h = h;
   c->recent[k].t = most_now(c) | 1u;
   c->recent_n++;
 }
 
-int is_ours(struct most_ctx *c, uint16_t fkt, uint32_t hash, uint32_t n)
+static int is_ours(struct most_ctx *c, const struct most_term *t, const struct most_rx *rx)
 {
   uint32_t now = most_now(c);
   unsigned i;
   for (i = 0; i < 256; i++)
-    if (c->recent[i].t && c->recent[i].fkt == fkt && c->recent[i].n == (uint16_t)n && c->recent[i].h == hash &&
-        chs_since(now, c->recent[i].t) < 5000)
+    if (c->recent[i].t && c->recent[i].dst == rx->dst && c->recent[i].inst == rx->inst &&
+        c->recent[i].fkt == rx->fkt && c->recent[i].n == rx->full && c->recent[i].h == rx->hash &&
+        chs_since(now, c->recent[i].t) < 5000) {
+      /* A native route can repeat the exact frame show or hide immediately after our echo. */
+      if (rx->fkt == F_SETVIS && rx->n == 3 && (uint16_t)(rx->d[0] << 8 | rx->d[1]) == t->map.frame)
+        c->recent[i].t = 0;
       return 1;
+    }
   return 0;
 }
 
@@ -284,7 +290,7 @@ static int send_single(struct most_ctx *c, struct most_term *t, const struct mos
     memcpy(c->tmp + k->n, k->ext, k->ext_n);
     p = c->tmp;
   }
-  note_sent(c, k->fkt, k->d, k->n, k->ext, k->ext_n);
+  note_sent(c, t, k);
   t->sent++;
   return c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, k->fkt, MOST_OP_START_RA, p, n, tx);
 }
@@ -367,7 +373,7 @@ static unsigned send_batch(struct most_ctx *c, struct most_term *t)
     memcpy(r + len + 4, k->d, k->n);
     if (k->ext_n) memcpy(r + len + 4 + k->n, k->ext, k->ext_n);
     len += 4 + dn;
-    note_sent(c, k->fkt, k->d, k->n, k->ext, k->ext_n);
+    note_sent(c, t, k);
     f->fk[taken] = k->fkt;
     taken++;
     if (k->flags & CALL_END) break;
@@ -593,7 +599,7 @@ void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
     text_seen(t, (uint16_t)(rx->d[0] << 8 | rx->d[1]), most_now(c));
   /* another client (the BMW navigation) drawing */
   if (rx->op <= 8 && rx->src != self && rx->normal &&
-      ((rx->fkt >= 0x200 && rx->fkt <= 0x22B) || (rx->fkt >= 0xC03 && rx->fkt <= 0xC09)) && !is_ours(c, rx->fkt, rx->hash, rx->full)) {
+      ((rx->fkt >= 0x200 && rx->fkt <= 0x22B) || (rx->fkt >= 0xC03 && rx->fkt <= 0xC09)) && !is_ours(c, t, rx)) {
     if (t->slot == 0 && rx->n >= 2) {
       uint16_t h = (uint16_t)(rx->d[0] << 8 | rx->d[1]);
       if (h >= 0x18 && h <= 0x35) c->seen6wb = 1; /* 6WB: the F54's end at 0x17 */

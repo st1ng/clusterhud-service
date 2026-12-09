@@ -236,7 +236,7 @@ struct most_ctx {
   struct most_term term[2];         /* slot 0 = 82/00, slot 1 = 82/02 */
   int8_t night;                     /* -1 unknown, 0 day, 1 night (24/70 CD7) */
 
-  struct { uint16_t fkt, n; uint32_t h, t; } recent[256]; /* isOurs (1.3.2: 256) */
+  struct { uint16_t fkt, n, dst; uint8_t inst; uint32_t h, t; } recent[256]; /* isOurs (1.3.2: 256) */
   uint32_t recent_n;
 
   /* switches: about the unit only (looks are the apps') */
@@ -296,8 +296,6 @@ uint8_t term_tx(const struct most_ctx *c, const struct most_term *t); /* type th
 void term_load_state(struct most_ctx *c, struct most_term *t);
 void term_take_learnt(struct most_ctx *c, struct most_term *t);
 void term_use_map(struct most_ctx *c, struct most_term *t, const struct most_map *m, uint8_t how, const char *why);
-void note_sent(struct most_ctx *c, uint16_t fkt, const uint8_t *d, uint32_t n, const uint8_t *ext, uint32_t ext_n);
-int is_ours(struct most_ctx *c, uint16_t fkt, uint32_t hash, uint32_t n);
 
 /* state files under $CLUSTERHUD_HOME/state */
 int most_state_read(struct most_ctx *c, const char *name, char *buf, unsigned n);
