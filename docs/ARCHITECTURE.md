@@ -149,7 +149,7 @@ A display may be served by two back ends at once (MOST guidance and SOME/IP pict
 
 MOST FBlock 0x82 HUDTerminal through the head unit's DSI library. Handles are learnt from BMW's navigation set-up answers and kept on disk; the family is detected from the registry, picture sizes and the handles seen.
 
-- **Transmission type 4 is the default** on every MOST profile (calls batched in function 0x300 over MOST High). Fallback to type 0 on the control channel, ack-paced, when a batch is refused or unanswered – decided once per terminal and kept with the handle map. Exceptions are profile data (6WB: bitmaps cannot ride in a batch and go as type 1). Limits reported to apps follow the type in use.
+- **Transmission type 4 is the default** on every MOST profile (calls batched in function 0x300 over MOST High). When a batch is refused or unanswered the terminal tries type 1 (one MOST High message a call; the F54 refused type 4 and drew with type 1, 2026-12-09); when a type 1 call is refused or unanswered for 3 s, type 0 on the control channel, ack-paced – decided once per terminal and kept with the handle map. Exceptions are profile data (6WB: bitmaps cannot ride in a batch and go as type 1). Limits reported to apps follow the type in use.
 - Factory detection: another client's picture calls (four within 3 s → yield 5 s), cover logic for warnings, HUDSelection bit 0x4000.
 
 ### someip-ric

@@ -22,7 +22,7 @@ Reference documents for the detail behind these tables:
 |---|---|---|
 | FBlock | 0x82 HUDTerminal, instance 0x00 and (some cars) 0x02 | car |
 | Default transmission type | 4 (batch function 0x300 over MOST High) | emu, ref |
-| Fallback | type 0, control channel, wait for the answer before the next call | car |
+| Fallback | type 1 (one MOST High message a call) on probation, then type 0 (control channel, wait for the answer before the next call) | car |
 | Points per polygon | 40 in a batch; on the control channel 96 as nbtevo-carplay-advanced 1.5.2 sends them (99 accepted by the function itself), except mini-digital: 10 | car, emu |
 | Batch size | about 1000 bytes | emu |
 | Control-channel Set size | 50 bytes | emu |
@@ -78,7 +78,7 @@ Reference documents for the detail behind these tables:
 
 | Item | Value | From |
 |---|---|---|
-| Transport | MOST, instance 0x00; **type 4 only** (type 0 answers ErrorAck 0x41) | emu, ref |
+| Transport | MOST, instance 0x00; type 4, then type 1; **no type 0** (it answers ErrorAck 0x41) | emu, ref |
 | Displays | cluster 368x480; HUD 480x240 when fitted | emu |
 | Polygons | kinds 2 and 3 only; 10 points per record on the control channel, 40 in a batch | emu |
 | Quirk | a filled polygon whose first point lies on a straight upward edge stops the display for good: drop straight-line points before sending | emu |

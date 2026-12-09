@@ -27,6 +27,7 @@ struct fake {
   uint8_t mode[2];
   uint8_t refuse_batch;           /* answer 0x300 / a batch with ErrorAck (0x300, 41) */
   uint8_t silent_batch;           /* batches go unanswered (a unit whose MOST High is not carried), single calls are answered */
+  uint8_t silent_tx1;             /* type 1 calls go unanswered (no MOST High at all): the fall-back goes on to type 0 */
   uint8_t c04_refuse41_tx0;       /* ImageGetSize at type 0 refused with 0x41 (MINI digital) */
   uint8_t busy_n;                 /* the next n answers: Error 0x40 busy */
   uint16_t refuse_fkt;            /* refuse calls of this function ... */
@@ -156,6 +157,7 @@ static int fake_send(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst
     fake_push(f, l->host_of[inst == 2], l->self, MOST_FB_HUD, inst, F_BATCH, MOST_OP_ERRORACK, 1, a, 3);
     return 0;
   }
+  if (tx == 1 && f->silent_tx1) return 0;
   answer(f, inst, fkt, d, n, tx);
   return 0;
 }

@@ -130,7 +130,7 @@ enum { TXS_PROBE = 0, TXS_OK = 1, TXS_FAILED = 2 };
 enum { INF_NONE = 0, INF_SINGLE = 1, INF_BATCH = 2 };
 
 struct most_inflight {
-  uint8_t kind, tx, retries, answered, busy, refused;
+  uint8_t kind, tx, retries, answered, busy, refused, err; /* err: an error answer other than busy */
   uint16_t fkt, expect, got;
   uint32_t sent_ms, ans_ms;
   uint16_t fk[64];

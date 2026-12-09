@@ -2,9 +2,12 @@
  *
  * Transmission type (docs/ARCHITECTURE.md "most-hudterm"): type 4 by default; the calls of one picture go out as one batch of at most
  * MOST_BATCH_MAX bytes of records and the batch waits for its answers. A batch refused (an error to 0x300, or only errors) or
- * unanswered for 3 s while the type is on probation makes the terminal fall back to the profile's fallback type (0: the control
- * channel, one call at a time, the next after the answer or pace_ms), decided once and kept in state/most_tx_XX next to the handle
- * map. CHS_QUIRK_NO_TX0: no fallback; the terminal is unavailable and tried again 10 s later. The switch most_tx forces a type.
+ * unanswered for 3 s while the type is on probation makes the terminal try type 1 (one MOST High message a call; the profile's
+ * fallback 1, every family since 0.2.1: the F54 refused type 4 and drew with type 1, car 2026-12-09), itself on probation: the first
+ * call answered without an error decides it; an error answer or no answer in 3 s falls back to type 0 (the control channel, one call
+ * at a time, the next after the answer or pace_ms). The decided type is kept in state/most_tx_XX next to the handle map.
+ * CHS_QUIRK_NO_TX0: after type 1 also failed the terminal is unavailable and tried again from type 4 10 s later. The switch most_tx
+ * forces a type.
  * Car history of the types: hud.h sent everything with type 0 (car-verified on F54, 6WA, 6WB); issue #41 (a MINI F56 with a
  * 6WB-only cluster drew only with type 4, as the BMW navigation's own calls) added the switch hud_tx in 2.0.0.
  */
@@ -296,7 +299,7 @@ static void tx_ok(struct most_ctx *c, struct most_term *t)
   most_log(c, 1, "most: 82/%02x takes transmission type %u", t->inst, t->tx);
 }
 
-/* a type 4 batch refused or unanswered */
+/* a type 4 batch, or a type 1 call on probation, refused or unanswered */
 static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
 {
   const struct chs_profile_display *pd = most_pd(c, t);
@@ -315,17 +318,21 @@ static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
     }
     return;
   }
-  if (c->prof->quirks & CHS_QUIRK_NO_TX0) {
+  if (t->tx == 4 && pd && pd->most_tx_fallback == 1) {
+    t->tx = 1; /* on probation, decided by the first answer (term_pump) */
+    t->tx_state = TXS_PROBE;
+    most_log(c, 0, "most: 82/%02x: batch %s: type 1 on probation", t->inst, why);
+  } else if (c->prof->quirks & CHS_QUIRK_NO_TX0) {
+    t->tx = pd && pd->most_tx != 0xFF ? pd->most_tx : 4; /* tried again from the start */
     t->tx_state = TXS_FAILED;
     t->tx_fail_ms = most_now(c);
-    most_log(c, 0, "most: 82/%02x: batch %s; this family takes no type 0: unavailable, tried again in 10 s", t->inst, why);
+    most_log(c, 0, "most: 82/%02x: %s; this family takes no type 0: unavailable, tried again in 10 s", t->inst, why);
   } else {
-    t->tx = pd ? pd->most_tx_fallback : 0;
-    if (t->tx == 4) t->tx = 0;
+    t->tx = 0;
     t->tx_state = TXS_OK;
     slot_name(name, "most_tx_", t->inst);
-    most_state_write(c, name, t->tx == 1 ? "1\n" : "0\n");
-    most_log(c, 0, "most: 82/%02x: batch %s: type %u from now on (kept)", t->inst, why, t->tx);
+    most_state_write(c, name, "0\n");
+    most_log(c, 0, "most: 82/%02x: %s: type 0 from now on (kept)", t->inst, why);
   }
   /* the size questions that went with the refused or unanswered batch are asked again on the new type */
   if (t->measuring && !t->meas_ok) {
@@ -406,6 +413,20 @@ void term_pump(struct most_ctx *c, struct most_term *t)
         f->sent_ms = now;
         if (t->qn) send_single(c, t, q_at(t, 0), f->tx);
         return;
+      }
+      if (f->tx == 1 && t->tx_state == TXS_PROBE && c->pref_tx < 0) { /* type 1 on probation: the first answer decides */
+        if (f->answered && f->err) {
+          tx_failed(c, t, "a type 1 call refused");
+          return;
+        }
+        if (f->answered) {
+          tx_ok(c, t);
+        } else if (chs_since(now, f->sent_ms) >= 3000) {
+          tx_failed(c, t, "a type 1 call not answered in 3 s");
+          return;
+        } else {
+          return;
+        }
       }
       if (f->answered || chs_since(now, f->sent_ms) >= pace) {
         f->kind = INF_NONE;
@@ -492,6 +513,7 @@ static void on_answer(struct most_ctx *c, struct most_term *t, const struct most
     f->answered = 1;
     f->ans_ms = most_now(c);
     f->busy = (uint8_t)(err && code == MOST_ERR_BUSY);
+    f->err = (uint8_t)(err && code != MOST_ERR_BUSY);
   } else if (f->kind == INF_BATCH) {
     if (rx->fkt == F_BATCH && err) {
       f->refused = 1; /* the 6WB refuses a control-channel 0x300 (error 41 or 04) */

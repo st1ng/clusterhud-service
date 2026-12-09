@@ -15,7 +15,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x00,        /* Transport: with NBT names instance 0x00 = cluster display */
       .most_tx = 4,             /* Common: default transmission type 4 */
-      .most_tx_fallback = 0,
+      .most_tx_fallback = 1,
       .width = 1280,            /* Displays: cluster 1280x480 */
       .height = 480,
       .text_coding = 1,         /* Text coding: ISO-8859-15 first, then UTF-16BE, UTF-8 */
@@ -70,7 +70,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x02,        /* Transport: instance 0x02 = HUD */
       .most_tx = 4,
-      .most_tx_fallback = 0,
+      .most_tx_fallback = 1,
       .width = 484,             /* Displays: HUD plane 484x240 (warped) */
       .height = 240,
       .text_coding = 1,         /* Text coding: ISO-8859-15 first, then UTF-16BE, UTF-8 */

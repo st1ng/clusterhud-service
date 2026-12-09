@@ -19,7 +19,7 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x00,         /* Transport: MOST, instance 0x00 = HUD */
       .most_tx = 4,              /* Common: default transmission type 4 */
-      .most_tx_fallback = 0,     /* Common: fallback type 0, control channel */
+      .most_tx_fallback = 1,     /* Common: fallback type 1 (MOST High), then 0 */
       .pace_ms = 100,            /* Pacing on type 0: about 100 ms a call */
       .width = 512,              /* HUD texture 512x128 before warp */
       .height = 128,

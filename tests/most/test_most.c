@@ -386,10 +386,11 @@ static void t_fallback(void)
   cluster(0x0101, 0);
   fake_size(F, 5, 120, 72);
   F->refuse_batch = 1;
+  F->silent_tx1 = 1; /* no MOST High at all: type 1 on probation goes unanswered, then type 0 */
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
-  run(3000);
-  CHECK(count("00 batch") == 1);
+  run(6200);
+  CHECK(count("00 batch") == 1 && count("00 t1 ") >= 1);
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
   CHECK(count("00 t0 21d:") == 1 && count("00 t0 204:000101") == 1); /* drawn again on the control channel */
   CHECK(g_chg & CHS_CHG_CAPS);
@@ -414,7 +415,7 @@ static void t_fallback(void)
   show(CHS_DISPLAY_HUD, &g);
   run(2900);
   CHECK(count("00 t0") == 0);
-  run(5000);
+  run(8000); /* type 4 unanswered 3 s, then type 1 unanswered 3 s */
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
   CHECK(count("00 t0 21d:") == 1);
   close_be();
@@ -425,7 +426,7 @@ static void t_fallback(void)
   F->mode[0] = FK_SILENT;
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_CLUSTER, &g);
-  run(4000);
+  run(7000); /* type 4 unanswered 3 s, then type 1 unanswered 3 s */
   {
     struct chs_caps caps;
     memset(&caps, 0, sizeof caps);
@@ -457,6 +458,37 @@ static void t_fallback(void)
   show(CHS_DISPLAY_HUD, &g);
   run(8000);
   CHECK(count(" t0 ") == 0 && get_state("most_tx_00", b, sizeof b) < 0);
+  close_be();
+  /* 4 -> 1: batches refused, type 1 answered: type 1 decided at its first answer, kept, the picture drawn on it */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 120, 72);
+  F->refuse_batch = 1;
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  CHECK(count("00 batch") == 1 && count("00 t1 21d:") == 1 && count(" t0 ") == 0);
+  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '1');
+  close_be();
+  cluster(0x0101, 0);
+  fake_size(F, 5, 120, 72);
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_HUD, &g);
+  run(1000);
+  CHECK(count("batch") == 0 && count("00 t1 21d:") == 1); /* remembered */
+  close_be();
+  /* 4 -> 1 -> 0: a type 1 call refused with an error */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 120, 72);
+  F->refuse_batch = 1;
+  F->refuse_fkt = 0xC04;
+  F->refuse_n = 0xFF;
+  CHECK(open_be() == 0);
+  run(500);
+  CHECK(count("00 t1 c04:") >= 1 && get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
   close_be();
   /* switch most_tx 1: single MOST High calls */
   wipe();
@@ -1096,7 +1128,8 @@ static void t_limits(void)
   set_pref("family", "mini-f5x-hud");
   cluster(0x0101, 0);
   fake_size(F, 5, 120, 72);
-  F->silent_batch = 1; /* the C04 batch goes unanswered: type 0 after 3 s */
+  F->silent_batch = 1; /* the C04 batch goes unanswered, then type 1 too: type 0 after 6 s */
+  F->silent_tx1 = 1;
   CHECK(open_be() == 0);
   run(100);
   B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
@@ -1139,7 +1172,7 @@ static void t_limits(void)
   CHECK(B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
   STUB(g_stub_fit.max_points == 40 && g_stub_fit.box.w == 120 && g_stub_fit.box.h == 72 && g_stub_fit.convex_only == 0);
   g_chg = 0;
-  run(5000);
+  run(8000);
   dump("limits");
   /* the batch went unanswered: type 0, kept; the limits changed (caps change) and the kept drawing went again, now whole */
   CHECK(g_chg & CHS_CHG_CAPS);
@@ -1308,7 +1341,7 @@ static void t_caps_levels(void)
   F->mode[0] = FK_SILENT;
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_CLUSTER, &g);
-  run(5000);
+  run(7000);
   caps_of(CHS_DISPLAY_CLUSTER, &i, &a, &v);
   CHECK(i == 1 && a == 1 && v == 0);
   close_be();
@@ -1393,9 +1426,10 @@ static void t_bitmap_fallback(void)
   set_pref("family", "mini-f5x-hud");
   cluster(0x0101, 0);
   F->refuse_batch = 1;
+  F->silent_tx1 = 1; /* no MOST High at all: type 1 goes unanswered too, then type 0 */
   CHECK(open_be() == 0);
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK); /* while type 4 is on probation */
-  run(4000);
+  run(7500);
   dump("bmpfallback");
   CHECK(count("00 batch") >= 1 && count("00 t0 220:0013\n00 t0 c05:0013000000008301") == 1);
   CHECK(count("00 t0 204:001001\n00 t0 204:001301\n00 t0 20e:00140013") == 1);
@@ -1423,14 +1457,15 @@ static void t_measure_order(void)
   run(200);
   CHECK(count("c04:0005") == 2);
   close_be();
-  /* batches unanswered: type 0 after 3 s, and the two questions again there */
+  /* batches unanswered, type 1 too: type 0 after 6 s, and the two questions again there */
   wipe();
   set_pref("family", "mini-f5x-hud");
   cluster(0x0101, 0);
   fake_size(F, 5, 120, 72);
   F->silent_batch = 1;
+  F->silent_tx1 = 1;
   CHECK(open_be() == 0);
-  run(5000);
+  run(8000);
   CHECK(count("00 b c04:0005\n00 b c04:000501") == 1 && count("00 t0 c04:0005\n00 t0 c04:000501") == 1);
   B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
   CHECK(ai.source == CHS_SRC_MEASURED);
