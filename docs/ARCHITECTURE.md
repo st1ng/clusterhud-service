@@ -128,6 +128,7 @@ Files in `$CLUSTERHUD_HOME/prefs/`, one per key; content is the value, an absent
 | `bmp_seg` | `16`–`32000` | C05 bytes a call on type 1 (default 2002; the F54 takes one call of 20 KB whole) |
 | `bmp_colours` | `2`–`255`, `1` | colours of a bitmap after the cut (default the profile's); `1` = no cut, all 32768 of ARGB1555 |
 | `hud_sel_poll` | any | asks HUDSelection (C01) every 2 s; over DSI the service never sees the status the cluster sends the HMI |
+| `ric_ports` | ports separated by spaces | the SOME/IP guidance port candidates, tried in turn until a connection stands (default `30502 32502`: G20, F44); the port is the cluster's |
 
 There are no switches for looks (fill, blink, colours): those belong to each app's own settings. The MOST back end's own keys are about the unit only: `hud_hide`, `hud_text_handles`, `hud_text_enc`, `hud_comma`, `hud_points`, and the bitmap and polling keys above. All MOST keys are read when the service starts.
 
