@@ -98,7 +98,7 @@ int chs_spawn_service(void)
  * known to work in the car): spawnle(P_NOWAITO, "/bin/ksh", "ksh", "-c", <script>, 0, envp) with a script that runs
  *   LD_PRELOAD=<lib> /bin/cat < /dev/null > /dev/null 2>&1
  * P_NOWAITO: the child is not ours to wait for and outlives the app. /bin/cat is only a host process: the preload's
- * constructor runs the service and ends the process (src/svc/main_qnx.c). Static buffers: no heap. The directory goes into
+ * constructor runs the service and ends the process (src/svc/main_preload.c). Static buffers: no heap. The directory goes into
  * the script in single quotes, so a quote in it is refused (the default is used).
  *
  * The environment: the app's own values of the names below, never all of it (the app's LD_PRELOAD must not reach the service).
