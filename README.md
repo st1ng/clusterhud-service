@@ -16,7 +16,7 @@ MIT licence. Design: `docs/ARCHITECTURE.md`.
 - SOME/IP guidance back end (`someip-ric`): tests against a fake cluster built from HMIEmu captures, not a real cluster;
 - target build: `./build.sh` compiles and links and the aeabi check passes; the unit's own `libc.so.3` was not consulted (see the unverified imports the script prints).
 
-Not there yet: the picture-in-picture back end (`someip-pip`), a real H.264 decoder (`src/render/h264_stub.c` refuses video), an installer, the app adapters. Figures in `docs/FAMILIES.md` carry their source (car / emu / fw / ref / ?); many come from emulation, not from cars.
+Picture-in-picture (`someip-pip`): tests against a fake cluster and a fake QNX Screen library; on the head unit its frames go to a Screen window on the second display, never tried in a car (`docs/PIP_MODELS.md` sections 6 and 10). Not there yet: a real H.264 decoder (`src/render/h264_stub.c` refuses video), an installer, the app adapters. Figures in `docs/FAMILIES.md` carry their source (car / emu / fw / ref / ?); many come from emulation, not from cars.
 
 ## Build and test on a computer
 

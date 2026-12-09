@@ -147,6 +147,7 @@ static void pip_unplay(struct pip_ctx *p)
   p->playing = 0;
   if (p->element_on) ric_session_element(0);
   p->element_on = 0;
+  pip_out_hide();                      /* our window off the video link: the navigation's own picture again */
 }
 
 /* ---- B009: connection, subscription, events ----------------------------- */

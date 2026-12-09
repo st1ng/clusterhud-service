@@ -158,7 +158,7 @@ SOME/IP service 0xB006 (TCP 160.48.199.96:30502). Sends the maneuver, lane, dist
 
 ### someip-pip
 
-SOME/IP 0xB009 display sink plus the video resource in the guidance session; frames go to the second display with the 84-byte header row. Used for `MAP` on G-series, Supra and Rolls-Royce.
+SOME/IP 0xB009 display sink plus the video resource in the guidance session; frames go to the second display with the 84-byte header row - on the head unit through a QNX Screen window of the service's own on that display, shown only while a picture plays (`docs/PIP_MODELS.md` section 6, not tried in a car). Used for `MAP` on G-series, Supra and Rolls-Royce.
 
 ### null
 

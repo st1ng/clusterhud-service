@@ -12,6 +12,9 @@
  *   [C] constant from the QNX 6.5 headers' public documentation, confirmed by behaviour on the car, not by reading a file of
  *       this project (the value worked in nbtevo-carplay-advanced 1.5.x).
  *   [U] unverified: QNX 6.5 header value / libc export written from memory. Listed in the package report; a risk on the unit.
+ *   [F] firmware: the head unit's own programs pass this number for this name (their error or log strings name the property
+ *       next to the call; binary of the mini-f54 IDEmu environment's istep tree + address, disassembled), and it is the value
+ *       of the public QNX 6.5 SP1 screen.h documentation. Seen in the unit's code, not yet in a call of ours on a car.
  *
  * Must be the first include of every .c file (it sets the feature macros for the host).
  */
@@ -37,6 +40,7 @@
 #define _DEFAULT_SOURCE 1
 #endif
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -219,5 +223,44 @@ static inline void chs_sa_get(const struct chs_sockaddr_in *sa, uint32_t *ip_hos
 }
 
 #endif /* CHS_HOST */
+
+/* ---- QNX Screen (libscreen.so.1), both builds: the picture-in-picture output on the head unit's second display
+ * (src/backend/someip_pip/pip_out.c, docs/PIP_MODELS.md section 6; the host build only uses them against a test fake).
+ * The functions are looked up with dlopen("libscreen.so.1") + dlsym (never linked); every name used is in the .dynsym of the
+ * unit's libscreen.so.1, byte-identical in the mini-f54 environment and the car dump of 1703 (md5 835c24da...).
+ * Programs cited, all under istep/: LMS = opt/sys/bin/LayerManagerService (its log strings quote the whole call, e.g.
+ * "screen_set_window_property_iv(win, SCREEN_PROPERTY_ZORDER, &zorder)" at 0x12942c); EVA = opt/car/bin/EarlyVideoApp
+ * (CDisplay, error strings "screen_set_window_property_iv(SCREEN_PROPERTY_FORMAT) failed" etc. on the branch of each call);
+ * DT = opt/car/bin/display_test; SW = opt/mm/lib/dll/mmedia/screen_writer.so (QNX's mm-renderer writer). Public values:
+ * QNX 6.5.0 SP1 / 6.6.0 "Screen property types", "Screen usage flag types", "Screen pixel format types", "Screen
+ * transparency types". */
+#define SCREEN_APPLICATION_CONTEXT      0  /* [F] DT 0x101eec: screen_create_context(&ctx, 0) for its own window; LMS 0x12b0e0
+                                            * passes 1 = SCREEN_WINDOW_MANAGER_CONTEXT (header: application 0, window manager 1<<0) */
+#define SCREEN_PROPERTY_BUFFER_SIZE     5  /* [F] LMS 0x12550c, 0x1292b0 (named); EVA 0x1389ec (named error) */
+#define SCREEN_PROPERTY_DISPLAY        11  /* [F] LMS 0x129394 "screen_set_window_property_pv( win, SCREEN_PROPERTY_DISPLAY,
+                                            * (void **)&dpy )"; EVA 0x1386d0 (named error): the value is a pointer to the handle */
+#define SCREEN_PROPERTY_FORMAT         14  /* [F] EVA 0x138718 (named error), SW 0xbd74 (named error), DT 0x103120 */
+#define SCREEN_PROPERTY_ID_STRING      20  /* [F] LMS 0x125264 (named), EVA 0x138740 (named error), DT 0x103148: (win, 20, len, str) */
+#define SCREEN_PROPERTY_POINTER        34  /* [F] EVA 0x138b20 (named error), dev-videocapture 0x104f64 "Error: SCREEN_PROPERTY_POINTER" */
+#define SCREEN_PROPERTY_POSITION       35  /* [F] LMS 0x125f04 (named), DT 0x103104 */
+#define SCREEN_PROPERTY_RENDER_BUFFERS 37  /* [F] EVA 0x138a2c (named error), DT 0x102404 (the buffer it then posts) */
+#define SCREEN_PROPERTY_SIZE           40  /* [F] LMS 0x12614c, 0x129474 (named); DT 0x101f2c on a display: its width, height */
+#define SCREEN_PROPERTY_STRIDE         44  /* [F] EVA 0x138a70 (named error); LMS 0x124ab8 after POINTER */
+#define SCREEN_PROPERTY_TRANSPARENCY   46  /* [F] SW 0xaf70, 0xaf94 (named error), dev-videocapture 0x105238 */
+#define SCREEN_PROPERTY_USAGE          48  /* [F] EVA 0x1386f8 (named error), DT 0x1030b8 */
+#define SCREEN_PROPERTY_VISIBLE        51  /* [F] LMS 0x127ddc, 0x129c24 (named) */
+#define SCREEN_PROPERTY_ZORDER         54  /* [F] LMS 0x1263f0, 0x127b9c, 0x12942c (named) */
+#define SCREEN_PROPERTY_DISPLAY_COUNT  59  /* [F] LMS 0x12adfc (named), EVA 0x138684 (named error), DT 0x101efc */
+#define SCREEN_PROPERTY_DISPLAYS       60  /* [F] LMS 0x12ae30 (named), EVA 0x1386b8 (named error), DT 0x101f1c: fills an array
+                                            * of DISPLAY_COUNT handles */
+#define SCREEN_FORMAT_RGBX8888          9  /* [F] SW 0xbd74 (FORMAT 9, named error); bin/screen's format-name table lists
+                                            * BYTE..AYUV in the header's order, RGBX8888 9th; graphics-*.conf: display 2 takes
+                                            * "rgba8888 rgbx8888 nv12". RGBA8888 = 8 is what DT/LMS pass. */
+#define SCREEN_TRANSPARENCY_NONE        4  /* [F] SW 0xaf70 and dev-videocapture 0x105238 pass 4 (header: 4 = NONE, source
+                                            * pixels replace the destination; 3 would be SOURCE_OVER blending) */
+#define SCREEN_USAGE_READ          (1 << 1) /* [F] DT 0x1030b8: a window with usage 0xE = READ|WRITE|NATIVE; EVA logs
+                                             * "SCREEN_USAGE_OVERLAY added on RSE" where it ORs 0x400 (OVERLAY, 1 << 10) */
+#define SCREEN_USAGE_WRITE         (1 << 2) /* [F] as READ; DT 0x102c14: 0xC = WRITE|NATIVE on the pixmap it fills by CPU */
+#define SCREEN_USAGE_NATIVE        (1 << 3) /* [F] as READ */
 
 #endif

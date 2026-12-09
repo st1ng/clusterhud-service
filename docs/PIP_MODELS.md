@@ -104,20 +104,65 @@ The SD port on the car is taken to be 30490 (the specification's; unconfirmed), 
 
 - The head unit's QNX Screen configuration has two displays: display 1 the central display (by coding 800x480 ..
   1920x720), display 2 **800 x 480 @ 60** on every head-unit configuration, framebuffer class `framebuffer2`,
-  pipeline 2 ([HU file] `bin/start_screen.sh`, `lib/graphics/omap5430_ES2_0/graphics-*.conf`). The cluster's video
-  frame has the same size. Display 2 is taken to be the link to the cluster (inferred: no file names it; on the
-  rear-seat unit, hostname rse-omap, the same scripts choose another configuration).
+  pipeline 2, formats `rgba8888 rgbx8888 nv12` ([HU file] `bin/start_screen.sh`, `lib/graphics/omap5430_ES2_0/graphics-*.conf`;
+  the `-debug` directory differs only in the `_g` driver names). The cluster's video frame has the same size. Display 2
+  is taken to be the link to the cluster (inferred: no file names it; on the rear-seat unit, hostname rse-omap, the
+  same scripts choose another configuration).
 - The navigation drives it: NavNBTEvoController has the PiP jobs ("PiPComICHUD", "PiPComCID", "sendPlayToICHUD",
   "setPIPElementForICHUD", "isMainPhaseForPIP", "Hud switch to Kombi") and draws its map through the layer manager
-  ("notify at mapcanvas service with layer id") ([HU file]).
-- Writing our own frames there would take a Screen window on display 2 in front of the navigation's
-  (`libscreen.so.1` exports `screen_create_context`, `screen_create_window`, `screen_set_window_property_iv/pv`,
-  `screen_create_window_buffers`, `screen_get_window_property_pv`, `screen_get_buffer_property_pv`,
-  `screen_post_window` - checked in the library). Missing for BUILD_RULES rule 10: the numbers of every
-  `SCREEN_PROPERTY_*`, `SCREEN_FORMAT_*`, `SCREEN_USAGE_*` constant, the window class / z-order that wins over the
-  navigation's layer, and whether display 2 is driven at all when the navigation shows no PiP. **So the target output
-  is a stub**: the map area is reported installed but not available, with the reason in the stats
-  (`pip_out.c`). With `CHS_PIP_VIDEO=ip:port` both builds send the frames as UDP datagrams instead (emulator).
+  ("notify at mapcanvas service with layer id") ([HU file]). The layer manager is `opt/sys/bin/LayerManagerService`:
+  a Screen **window-manager** context (`screen_create_context(&ctx, 1)` at 0x12b0e0) that sees every new window, maps
+  window titles (ID_STRING) to its surface ids ("custom title not decoded" for others, 0x14de80) and sets DISPLAY,
+  ZORDER (10000 - n at 0x1293ec), VISIBLE, GLOBAL_ALPHA of the windows it manages.
+- **The `screen` output** (`src/backend/someip_pip/pip_out.c`, target build): libscreen.so.1 by dlopen + dlsym (the
+  library of the mini-f54 environment and the car dump of 1703 are byte-identical; every function used is in its
+  .dynsym). Call order as the unit's own programs make a window (dev-ethervideo and EarlyVideoApp's CDisplay pick a
+  display from the context's list; display_test draws a window by CPU):
+  `screen_create_context(APPLICATION 0)` -> `DISPLAY_COUNT` (59), `DISPLAYS` (60) -> **the second list entry**, whose
+  `SIZE` (40) must be 800x480 (else nothing opens; `CHS_PIP_SCREEN_DISPLAY=<digit>` takes another entry) ->
+  `screen_create_window` -> `DISPLAY` (11, pv), `USAGE` (48) = READ|WRITE|NATIVE (0xE, display_test's window),
+  `FORMAT` (14) = **RGBX8888 (9)**, `TRANSPARENCY` (46) = **NONE (4)**, `BUFFER_SIZE` (5), `SIZE` (40) 800x480,
+  `POSITION` (35) 0,0, `ZORDER` (54) = 100000, `VISIBLE` (51) = 0, `ID_STRING` (20) "clusterhud-pip" ->
+  `screen_create_window_buffers(2)` -> `RENDER_BUFFERS` (37), then `POINTER` (34) and `STRIDE` (44) of the back buffer.
+  A frame: copied into the back buffer (row by row when the stride is not 3200), `screen_post_window(win, buf, 1,
+  {0,0,800,480}, 0)`. The window turns visible with the first frame (z-order set again) and invisible when playing
+  stops or BMW's navigation takes over (`pip_out_hide()` from `pip_unplay()`), so the navigation's own picture is seen
+  while we show nothing. `pip_out_open()` returns 1 only when every call succeeded, else the call that failed and its
+  errno (stats `out_why`, the service log).
+- Why RGBX8888 + TRANSPARENCY NONE: row 0 is the header and everything outside the sink is 0 - alpha 0 when read as
+  BGRA. With blending the window below would show through and spoil the header. RGBX ignores the fourth byte and NONE
+  turns blending off; QNX's own `opt/mm/lib/dll/mmedia/screen_writer.so` sets exactly this pair (FORMAT 9 at 0xbd74,
+  TRANSPARENCY 4 at 0xaf70). RGBX8888 is a little-endian 0xXXRRGGBB word, so bytes B, G, R, X: our frame bytes as they
+  are (Qt's QNX plugin reads an RGBA8888 buffer as ARGB32, the same layout with alpha).
+
+Every number, with the unit binary and address that pass it for that name (their error or log strings name the
+property next to the call) and the public QNX 6.5 SP1 / 6.6 screen.h documentation:
+
+| Constant | Value | Unit evidence (istep/ tree, disassembled) | Public header |
+|---|---|---|---|
+| SCREEN_APPLICATION_CONTEXT | 0 | display_test 0x101eec `screen_create_context(&ctx, 0)`; LayerManagerService passes 1 (window manager) | Screen context types |
+| SCREEN_PROPERTY_BUFFER_SIZE | 5 | LayerManagerService 0x12550c, 0x1292b0 (call quoted); EarlyVideoApp 0x1389ec (named error) | 5 |
+| SCREEN_PROPERTY_DISPLAY | 11 | LayerManagerService 0x129394 "screen_set_window_property_pv( win, SCREEN_PROPERTY_DISPLAY, (void **)&dpy )"; EarlyVideoApp 0x1386d0 | 11 |
+| SCREEN_PROPERTY_FORMAT | 14 | EarlyVideoApp 0x138718, screen_writer.so 0xbd74 (named errors); display_test 0x103120 | 14 |
+| SCREEN_PROPERTY_ID_STRING | 20 | LayerManagerService 0x125264 (quoted); EarlyVideoApp 0x138740; display_test 0x103148 | 20 |
+| SCREEN_PROPERTY_POINTER | 34 | EarlyVideoApp 0x138b20 (named error); dev-videocapture 0x104f64 "Error: SCREEN_PROPERTY_POINTER" | 34 |
+| SCREEN_PROPERTY_POSITION | 35 | LayerManagerService 0x125f04 (quoted); display_test 0x103104 | 35 |
+| SCREEN_PROPERTY_RENDER_BUFFERS | 37 | EarlyVideoApp 0x138a2c (named error); display_test 0x102404 (the buffer it posts) | 37 |
+| SCREEN_PROPERTY_SIZE | 40 | LayerManagerService 0x12614c, 0x129474 (quoted); display_test 0x101f2c (a display's width, height) | 40 |
+| SCREEN_PROPERTY_STRIDE | 44 | EarlyVideoApp 0x138a70 (named error); LayerManagerService 0x124ab8 | 44 |
+| SCREEN_PROPERTY_TRANSPARENCY | 46 | screen_writer.so 0xaf70, 0xaf94 (named error); dev-videocapture 0x105238 | 46 |
+| SCREEN_PROPERTY_USAGE | 48 | EarlyVideoApp 0x1386f8 (named error); display_test 0x1030b8 | 48 |
+| SCREEN_PROPERTY_VISIBLE | 51 | LayerManagerService 0x127ddc, 0x129c24 (quoted) | 51 |
+| SCREEN_PROPERTY_ZORDER | 54 | LayerManagerService 0x1263f0, 0x127b9c, 0x12942c (quoted) | 54 |
+| SCREEN_PROPERTY_DISPLAY_COUNT | 59 | LayerManagerService 0x12adfc (quoted); EarlyVideoApp 0x138684; display_test 0x101efc | 59 |
+| SCREEN_PROPERTY_DISPLAYS | 60 | LayerManagerService 0x12ae30 (quoted); EarlyVideoApp 0x1386b8; display_test 0x101f1c | 60 |
+| SCREEN_FORMAT_RGBX8888 | 9 | screen_writer.so 0xbd74 (FORMAT 9); `bin/screen`'s format-name table in header order (9th); display 2 lists rgbx8888 | 9 |
+| SCREEN_TRANSPARENCY_NONE | 4 | screen_writer.so 0xaf70, dev-videocapture 0x105238 pass 4 | 4 (3 = SOURCE_OVER) |
+| SCREEN_USAGE_READ / WRITE / NATIVE | 2 / 4 / 8 | display_test 0x1030b8 window usage 0xE, 0x102c14 pixmap 0xC (filled by CPU); EarlyVideoApp ORs 0x400 and logs "SCREEN_USAGE_OVERLAY added on RSE" | 1<<1, 1<<2, 1<<3 |
+
+All of them sit in `src/port/chs_port.h` (mark [F]). The disassembly was made with a capstone script over the files'
+section headers (the Mac's objdump refuses these files: "invalid section index"); the PLT stubs were resolved to their
+R_ARM_JUMP_SLOT names. Not confirmed on a car - see section 10.
 
 ## 7. Conditions before the cluster shows the picture
 
@@ -163,23 +208,38 @@ reserved bytes.
   whether its double answers touch B009. rr-bo: no map area, not tried.
 - What the CRC, the checksum, the "predicted" bytes and the content type mean; whether a frame with a non-zero CRC
   that does not match is dropped.
-- The car's video link: display 2 of the head unit as the source (inferred), its pixel order, and whether a window
-  of ours could take it (section 6).
+- The car's video link, i.e. everything of the `screen` output (section 6) - **car-unverified**:
+  - that display 2 (the second display list entry, 800x480) is the link to the cluster (inferred from the
+    configuration only);
+  - that the head unit drives display 2 (and the cluster takes its picture) when the navigation shows no PiP of its own;
+  - z-order 100000 against the navigation's layer: LayerManagerService places its windows at 10000 - n, the PiP
+    layer's own value was not found;
+  - whether LayerManagerService, a window-manager context that sees our window, leaves it alone (its title is not one
+    of its surface ids) or hides / reorders it;
+  - how the frame's bytes arrive: an RGB link carries no fourth byte, so header bytes 3, 7, 11 ... (bytes 3 "mode
+    changed", 7 "content type" among them) may not reach the cluster as written; FrameId (0-1) and plane (4) are in
+    colour bytes;
+  - the colour order on the link (B, G, R in memory as on the emulator's port; RGBX8888 by the header's definition);
+  - the cost on the unit: one 1.5 MB copy and one Screen message per frame (not measured).
 - Whether BMW's navigation, when it starts guiding while we show a picture, also sends its own resource / element /
   description on the same handle (then its picture wins, which is what we want) - the factory flag of someip-ric is
   the only sign used.
 - The guidance must stay ours while the picture shows; with BMW's navigation guiding nothing is sent.
 
-What to check in a car: the HUD box and the cluster map area with the test pattern (`pip_send` on the unit is not
-built: the target output is a stub - first the Screen constants of section 6 must be verified); the switch HUD <->
-cluster in the iDrive menu (a new event 8001, a new answer, the resource resent in the new size); that BMW's own map
-comes back when our guidance ends.
+What to check in a car: the service log line "pip: open, output screen" (or the failing call and errno); the HUD box
+and the cluster map area with the test pattern; with the window up, that BMW's map in the cluster is not covered while
+nothing of ours plays; the switch HUD <-> cluster in the iDrive menu (a new event 8001, a new answer, the resource
+resent in the new size); that BMW's own map comes back when our guidance ends. If the picture does not arrive, try
+`CHS_PIP_SCREEN_DISPLAY=0` (the other list entry) before anything else.
 
 ## 11. Sources and what was not used
 
 Used: the cluster firmware G30 High `49800000.bin` and G30 Mid `appvas.bin` (addresses above); the head-unit files of
 the mini-f54 IDEmu environment (NavNBTEvoController strings, `services.conf`, `start_screen.sh`,
-`graphics-*.conf`, `libscreen.so.1` export names); HMIEmu `docs/PORTS.md` and `docs/INTERFACE.md` (the video port
+`graphics-*.conf`, `libscreen.so.1` export names; for the Screen constants of section 6 the disassembly of
+`LayerManagerService`, `EarlyVideoApp`, `display_test`, `dev-ethervideo`, `dev-videocapture`, `screen_writer.so` and the
+format-name table of `bin/screen`); the public QNX 6.5 SP1 / 6.6 Screen documentation (property, usage, pixel format,
+transparency and window types); HMIEmu `docs/PORTS.md` and `docs/INTERFACE.md` (the video port
 and run options), `docs/SOMEIP.md` sections 1-4 (B009 port, 8001 / 0001 names, display target ids);
 MINIHU `docs/CLUSTER_SOMEIP_IDS.md`; `tests/ric/capture_g30high_session.txt`; own experiments r1-r4, p1-p2.
 

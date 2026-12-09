@@ -17,6 +17,14 @@ $CC $FLAGS -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$
   src/render/scale.c
 "$OUT/test_pip"
 
+# the head-unit output (pip_out.c "screen") against a fake libscreen: the target's screen path, turned on in the host
+# build by CHS_PIP_SCREEN_TEST, loads the fake shared object named by CHS_TEST_SCREEN_LIB
+$CC -std=c99 -Wall -Wextra -Werror -fPIC -shared -o "$OUT/libscreen-fake.so" tests/pip/fake_screen.c
+$CC $FLAGS -DCHS_PIP_SCREEN_TEST -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+  -o "$OUT/test_pip_screen" tests/pip/test_pip_screen.c src/backend/someip_pip/pip_out.c src/backend/someip_ric/ric_sock.c \
+  $([ "$(uname)" = Linux ] && echo -ldl)
+"$OUT/test_pip_screen" "$OUT/libscreen-fake.so"
+
 # the back end ships to the unit (docs/BUILD_RULES.md 2, 3, 10): no floating point, no division or modulo by a
 # variable, only the port header (and the render / back-end contract headers) among the includes
 bad=0
