@@ -135,7 +135,7 @@ There are no switches for looks (fill, blink, colours): those belong to each app
 
 One thread. Every 50 ms or on a datagram:
 
-1. Read datagrams; update sessions, latest state per session (guidance, 8 widgets, bitmap and video per area).
+1. Read datagrams; update sessions, latest state per session (guidance, 8 widgets, bitmap and video per area); hand `SEEN` records to the back ends' `seen()`.
 2. Expire leases (3 s) and stale widgets; apply urgency limits.
 3. Ask each back end for capabilities and the factory flag when it reported a change.
 4. Run `arb_decide()`. For each area whose owner or content changed: `clear()` if it lost its owner, else the matching `show_*()`; send `OWNED` / `PREEMPTED` / `RESUMED` / `FACTORY` events.
@@ -151,6 +151,7 @@ MOST FBlock 0x82 HUDTerminal through the head unit's DSI library. Handles are le
 
 - **Transmission type 4 is the default** on every MOST profile (calls batched in function 0x300 over MOST High). When a batch is refused or unanswered the terminal tries type 1 (one MOST High message a call; the F54 refused type 4 and drew with type 1, 2026-12-09); when a type 1 call is refused or unanswered for 3 s, type 0 on the control channel, ack-paced – decided once per terminal and kept with the handle map. Exceptions are profile data (6WB: bitmaps cannot ride in a batch and go as type 1). Limits reported to apps follow the type in use.
 - Factory detection: another client's picture calls (four within 3 s → yield 5 s), cover logic for warnings, HUDSelection bit 0x4000.
+- Over DSI the service's own client sees none of those signs (it gets only what is addressed to it; MINI F54, 2026-12-09). The HMI plugin, whose client sees all HUD traffic, forwards them as `SEEN` datagrams (`PROTOCOL.md`, "Factory signs"); the back end takes them through the same path as its own link's messages (`term.c` `observe()`), answers to its own calls excepted, until its own link delivers another client's call itself. What the HMI sees of another client is the cluster's answers to it (never the calls, in every car log), so a forwarded ResultAck of a drawing function to another device counts as that client's call.
 
 ### someip-ric
 

@@ -444,6 +444,12 @@ static void null_leave_marker(void *ctx) {
   nlog((struct null_ctx *)ctx, "leave_marker");
 }
 
+/* CHS_M_SEEN records, logged as they came (the tests of an HMI plugin's forwarder read them) */
+static void null_seen(void *ctx, const struct chs_seen *m) {
+  nlog((struct null_ctx *)ctx, "seen %04x>%04x %02x/%02x fkt %03x op %x n %u full %u hash %08x d0 %02x", m->src, m->dst, m->fb,
+       m->inst, m->fkt, m->op, m->n, (unsigned)m->full, (unsigned)m->hash, m->n ? m->d[0] : 0);
+}
+
 const struct chs_backend chs_backend_null = {
   "null",
   null_open, null_close, null_tick,
@@ -455,6 +461,7 @@ const struct chs_backend chs_backend_null = {
   null_clear, null_forget,
   0, /* navi_here: not known, the core falls back to what the caps say */
   null_leave_marker,
+  null_seen,
 };
 
 #else /* not CHS_HOST: the unit never has the null back end */

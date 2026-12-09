@@ -572,4 +572,5 @@ const struct chs_backend chs_backend_pip = {
   pip_stop, pip_forget,
   0,
   0,
+  0, /* seen: no MOST here */
 };

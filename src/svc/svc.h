@@ -172,5 +172,7 @@ int  core_draw_check(uint8_t d, uint8_t a, const struct chs_drawing *dr, struct 
 /* Claim checks against what the car has: 0 or CHS_E_UNSUPPORTED/NOT_ALLOWED/OFF */
 int  core_claim_check(const struct svc_session *s, uint8_t d, uint8_t a, uint8_t kinds);
 void core_now_session_changed(void);
+/* CHS_M_SEEN: each record to every back end that takes them (seen()), then their tick(). Never answered. */
+void core_seen(const struct chs_m_seen *m);
 
 #endif

@@ -550,7 +550,10 @@ static void on_answer(struct most_ctx *c, struct most_term *t, const struct most
   if (err) most_log(c, 2, "most: 82/%02x refused %03x (op %x, code %02x)", t->inst, rx->fkt, rx->op, code);
 }
 
-void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
+/* What a message tells, whether our link delivered it (direct) or another process saw it and forwarded it (CHS_M_SEEN: the HMI
+ * plugin; over DSI our own client gets only what is addressed to it, MINI F54 2026-12-09). A forwarded message never counts as an
+ * answer to us: those come over our own link, and the HMI sees them too (dst = our device), so they would count twice. */
+static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
 {
   struct most_term *t;
   uint16_t self = c->link->self;
@@ -570,7 +573,7 @@ void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
   if (rx->fb != MOST_FB_HUD) return;
   t = term_of_inst(c, rx->inst);
   if (!t) return;
-  if (rx->dst == self && rx->src != self &&
+  if (direct && rx->dst == self && rx->src != self &&
       (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR))
     on_answer(c, t, rx);
   /* HUDSelection status, to whoever asked (hud-cc-recover) */
@@ -598,8 +601,39 @@ void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
       uint16_t h = (uint16_t)(rx->d[0] << 8 | rx->d[1]);
       if (h >= 0x18 && h <= 0x35) c->seen6wb = 1; /* 6WB: the F54's end at 0x17 */
     }
+    if (direct && !c->direct_foreign) {
+      c->direct_foreign = 1;
+      most_log(c, 1, "most: our link delivers other clients' calls itself: messages forwarded by another process (SEEN) not used");
+    }
     factory_on_foreign(c, t, rx);
   }
+  /* Forwarded only: the cluster's answer to another client's drawing call. The HMI's DSI client sees what comes from the bus, not
+   * what other clients of its own unit send: in every car log its "HUD seen" lines are the cluster's answers (0101>201f op d, the
+   * BMW navigation's client on the F06, issue #28; 0101>205a), never a request. One answer is one call, so the same rules count
+   * them. Copies of answers to our own calls reach other devices too (F54 2026-12-02: 204 / 219 / 21B, 0101>201f, data equal to
+   * our call's): is_ours() drops those like our echoes. Answers to us (dst = our device) are never another client's. */
+  else if (!direct && rx->op == MOST_OP_RESULTACK && rx->src != self && rx->dst != self && rx->normal &&
+           ((rx->fkt >= 0x200 && rx->fkt <= 0x22B) || (rx->fkt >= 0xC03 && rx->fkt <= 0xC09)) &&
+           !is_ours(c, rx->fkt, rx->hash, rx->full))
+    factory_on_foreign(c, t, rx);
+}
+
+void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
+{
+  observe(c, rx, 1);
+}
+
+/* A message the HMI plugin saw (CHS_M_SEEN). Not used once our own link has delivered another client's call: then every sign
+ * comes twice, and the burst count (4 in 3 s) would start at 2. */
+void term_on_seen(struct most_ctx *c, const struct most_rx *rx)
+{
+  if (c->direct_foreign) return;
+  if (!c->seen_any) {
+    c->seen_any = 1;
+    most_log(c, 1, "most: first MOST message forwarded by another process (SEEN): %04x -> %04x %02x/%02x fkt %03x op %x", rx->src,
+             rx->dst, rx->fb, rx->inst, rx->fkt, rx->op);
+  }
+  observe(c, rx, 0);
 }
 
 /* a set-up the navigation completed: kept, and used */

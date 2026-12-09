@@ -366,6 +366,10 @@ void push_guidance(chs_t *c, const struct my_maneuver *m, uint32_t counter) {
 
 Keep the phone's own hold states (loading, locating) out of the service: send the last maneuver again, as it was. Keep a gap of a few seconds between "no route" from the phone and `CHS_NAV_INACTIVE`: phones reset their state between a reroute and the new route. The CarPlay adapter in `nbtevo-carplay-advanced` (`src/rgchs.c`) is a complete worked example, including lane angle ranges.
 
+### An HMI plugin on a MOST unit (factory signs)
+
+A plugin inside the HMI process (HmiMain3D) that has a DSI client of the MOST service sees every HUDTerminal message, the service's own client only those addressed to it. Such a plugin should forward what tells the service that BMW's own output is on (`SEEN`, `PROTOCOL.md` "Factory signs"): no session, no library, one datagram of up to 8 records to 127.0.0.1:42890, never answered. Build the datagram field by field (little endian) and send it with `MSG_DONTWAIT` from wherever the messages arrive; do not wait for anything. Forward only while the service is the MOST sender: a plugin that draws on MOST itself is the second writer this service exists to prevent. nbtevo-carplay-advanced's `src/hudseen.h` is a complete one (about 200 lines, with its rate limit and tests).
+
 ### A gauges app with worker processes
 
 - **One session per process.** A session is (address, app id); a library instance should live in the process that owns the drawing. If several worker processes each read a sensor, the simplest design is one small aggregator that owns the session and receives the readings (a pipe, shared memory, a local socket); the alternative is one session per worker with its own app id (`"deck-oil"`), which the user can then order and switch off separately. At most 8 sessions exist.

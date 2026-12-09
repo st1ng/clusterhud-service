@@ -114,6 +114,10 @@ struct chs_env {
 /* A decoded or app-supplied picture, always ARGB8888 rows top to bottom. */
 struct chs_picture { int16_t x, y; uint16_t w, h; uint32_t stride; const uint32_t *argb; uint8_t flags, slot; };
 
+/* A MOST message another process saw (CHS_M_SEEN, docs/PROTOCOL.md "Factory signs"): addresses, FBlock, instance, function,
+ * op, the first n bytes of its data, the whole data's length and its FNV-1a hash. */
+struct chs_seen { uint16_t src, dst; uint8_t fb, inst, op, reserved; uint16_t fkt, n; uint32_t full, hash; const uint8_t *d; };
+
 /* ---- the interface ------------------------------------------------------ */
 
 struct chs_backend {
@@ -173,6 +177,10 @@ struct chs_backend {
   /* Writes what a helper needs to clear the displays if the service dies
    * (marker file); the helper itself is tools/chs_clear. */
   void (*leave_marker)(void *ctx);
+
+  /* A MOST message another process saw on the bus, for factory detection on a transport whose own client does not see other
+   * clients' traffic (most-hudterm over DSI). tick() follows. May be NULL: the back end has no use for it. */
+  void (*seen)(void *ctx, const struct chs_seen *m);
 };
 
 /* Every back end compiled in, NULL terminated. The core opens each; several

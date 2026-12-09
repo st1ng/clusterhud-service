@@ -171,9 +171,14 @@ static void f_clear(void *ctx, uint8_t d, uint8_t a) { rec(idx(ctx), "clear d=%u
 static void f_forget(void *ctx, uint8_t d) { rec(idx(ctx), "forget d=%u", d); }
 static void f_marker(void *ctx) { (void)ctx; }
 static int f_navi(void *ctx, uint8_t d) { return ((struct fake *)ctx)->navi[d]; }
+static void f_seen(void *ctx, const struct chs_seen *m)
+{
+  rec(idx(ctx), "seen %04x>%04x %02x/%02x fkt %03x op %x n %u full %u hash %08x d0 %02x", m->src, m->dst, m->fb, m->inst, m->fkt,
+      m->op, m->n, (unsigned)m->full, (unsigned)m->hash, m->n ? m->d[0] : 0);
+}
 
 #define FAKE(nm, op, navi, vs, vp, vst, gd, dw) { nm, op, f_close, f_tick, f_caps, f_profile, f_area_info, f_probe, f_factory, gd, \
-  dw, f_bitmap, vs, vp, vst, f_busy, f_clear, f_forget, navi, f_marker }
+  dw, f_bitmap, vs, vp, vst, f_busy, f_clear, f_forget, navi, f_marker, f_seen }
 static const struct chs_backend be0 = FAKE("fake0", open0, f_navi, f_vstart, f_vpush, f_vstop, f_guid, f_drawing);
 /* navi_here may be NULL, and this back end has no video sink at all: video into its areas is shown as bitmaps */
 static const struct chs_backend be1 = FAKE("fake1", open1, 0, 0, 0, 0, f_guid, f_drawing);

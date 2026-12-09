@@ -82,6 +82,52 @@ static void env_changed(void *core, uint32_t what)
   C.dirty |= what;
 }
 
+/* ---- messages another process saw (CHS_M_SEEN) ------------------------- */
+
+static struct { uint32_t dgrams, recs, dropped, log_at; } g_seen;
+
+void core_seen(const struct chs_m_seen *m)
+{
+  unsigned k, i, n = m->count > CHS_SEEN_MAX ? CHS_SEEN_MAX : m->count;
+  uint32_t now = svc_now();
+  uint8_t t = 0;
+  g_seen.dgrams++;
+  g_seen.recs += n;
+  g_seen.dropped += m->dropped;
+  if (g_seen.dgrams == 1) {
+    g_seen.log_at = now;
+    chs_log(1, "core: MOST messages from another process (SEEN): the first %u, %u left out by the sender", n, (unsigned)m->dropped);
+  } else if (chs_since(now, g_seen.log_at) >= 60000) { /* a line a minute at most: what came, for the car log */
+    g_seen.log_at = now;
+    chs_log(1, "core: SEEN so far: %u datagrams, %u records, %u left out by the sender", (unsigned)g_seen.dgrams,
+            (unsigned)g_seen.recs, (unsigned)g_seen.dropped);
+  }
+  for (k = 0; k < n; k++) {
+    const struct chs_seen_rec *r = &m->rec[k];
+    struct chs_seen s;
+    s.src = r->src;
+    s.dst = r->dst;
+    s.fb = r->fb;
+    s.inst = r->inst;
+    s.op = r->op;
+    s.reserved = 0;
+    s.fkt = r->fkt;
+    s.n = r->n > CHS_SEEN_DATA ? CHS_SEEN_DATA : r->n;
+    s.full = r->full < s.n ? s.n : r->full;
+    s.hash = r->hash;
+    s.d = r->d;
+    chs_log(2, "core: seen %04x>%04x %02x/%02x fkt %03x op %x len %u (%u ms old)", s.src, s.dst, s.fb, s.inst, s.fkt, s.op,
+            (unsigned)s.full, r->age_ms);
+    for (i = 0; i < C.nbe; i++)
+      if (C.be[i]->seen) {
+        C.be[i]->seen(C.ctx[i], &s);
+        t |= (uint8_t)(1u << i);
+      }
+  }
+  for (i = 0; i < C.nbe; i++) /* "tick() follows": the factory flag it changes is taken by the next pass */
+    if (t & (1u << i)) C.be[i]->tick(C.ctx[i]);
+}
+
 /* ---- routing ------------------------------------------------------------ */
 
 /* The back end that serves display/area for these kinds: the first whose caps

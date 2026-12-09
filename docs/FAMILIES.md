@@ -71,7 +71,7 @@ Reference documents for the detail behind these tables:
 | Type 4 in the car | batches answered only with errors: fall-back to type 0, kept; type 1 forced: guidance refresh 480 ms (type 0: 1200 ms) | car 2026-12-09 |
 | ImageGetSize | answers for picture 5 (120x72) and 0x13 (250x116); other forms refused (op 9, code 05) | car 2026-12-09 |
 | HUDSelection | 7c78 (0x4000 set) when asked by the service; unchanged while BMW's navigation draws | car 2026-12-09 |
-| Factory over DSI | the service sees no other client's calls and no status sent to the HMI: no factory sign reaches it (BMW's arrow drew over ours, then the HUD stayed blank). The HMI process does see them ("HUD seen 0101>205a") | car 2026-12-09 |
+| Factory over DSI | the service sees no other client's calls and no status sent to the HMI: no factory sign reaches it (BMW's arrow drew over ours, then the HUD stayed blank). The HMI process does see them ("HUD seen 0101>205a"); since 0.4.0 its plugin forwards them (`SEEN`, PROTOCOL.md "Factory signs"), not tried in the car yet | car 2026-12-09; host tests |
 | Service start | needs the unit's LD_LIBRARY_PATH (libsys_dsi_colibry.gpp.so.8's dependencies in /opt/sys/lib): the client passes it and the DSI variables | car 2026-12-09 |
 
 ## mini-digital — MINI F5x/F60 digital cluster (IC_MID-G3_5, unit 6690)

@@ -50,8 +50,26 @@ Every request below is answered with `ACK {code}` unless another answer is named
 | `PROBE_REQ` | `chs_m_where` | `PROBE {chs_m_probe}`, once with `final` 0 (profile figures) and, if the unit can be asked, again with `final` 1 | Works with session 0 |
 | `PREF_GET` | `chs_m_pref` (key) | `PREF {chs_m_pref}` | Empty value = not set |
 | `PREF_SET` | `chs_m_pref` | ACK | Empty value removes the switch. Key: `[a-z0-9_-]{1,31}` |
+| `SEEN` | `chs_m_seen` | none | Works with session 0. MOST messages another process saw: see "Factory signs" below |
 
 Content sent for an area the session does not own now is kept and returns `CHS_OK`; ownership is told by events. Content for an area never claimed returns `CHS_E_NO_CLAIM`.
+
+## Factory signs (`SEEN`)
+
+On a MOST unit the service is a DSI client of its own, and a DSI client receives only the messages addressed to it. BMW's own output is recognised from traffic between *other* clients and the cluster (another client's picture calls, HUDSelection status, the navigation's set-up answers; `ARCHITECTURE.md`, most-hudterm), so over DSI the service never sees it: in the MINI F54 (2026-12-09) BMW's arrow drew over ours and the HUD then stayed blank. The HMI process does see all of that traffic, and an HMI plugin forwards it with `SEEN` (nbtevo-carplay-advanced `src/hudseen.h` does this with the installer's cluster `chs`).
+
+- **Datagram:** header (`type` 16, `session` 0, `seq` the sender's counter) + `struct chs_m_seen`, 424 bytes: `count` (records used, at most 8; more are cut to 8), `dropped` (records the sender left out since its previous datagram), then 8 `struct chs_seen_rec` of 52 bytes; records past `count` are zero.
+- **Record:** `src`, `dst` (MOST device addresses as the sender saw them), `fb`, `inst`, `op`, `fkt`, `n` (bytes in `d`, at most 32), `age_ms` (how long it waited at the sender), `full` (bytes of the whole data), `hash` (FNV-1a 32, basis 2166136261, prime 16777619, over the **whole** data, not only `d`), `d` (the first `n` data bytes).
+- **Not answered**, not even with an error ACK for a bad record: the sender is the HMI's DSI thread, which never reads. A wrong size is dropped as for any datagram. An unknown session in the header gets `ACK {CHS_E_NOSVC}` as for any request; send 0.
+- **What to forward** (HUDTerminal 0x82 unless said; "drawing" = functions 0x200-0x22B and 0xC03-0xC09):
+  - the cluster's ResultAck (op 0xD) to another client for a drawing function. This is what the HMI sees of BMW's navigation: in every car log its client saw only messages from the bus, the cluster's answers (`0101>201f ... op d`, the navigation's client on the F06, issue #28), never a call another client of the same unit sent. One answer stands for one call, so the service counts them as it counts calls;
+  - another client's drawing calls themselves (op ≤ 8), except the sender's own, should a unit deliver them;
+  - HUDSelection status (0xC01, op 0xC) from anyone but the sender;
+  - CarPlay's night mode (24/70 0xCD7).
+
+  Only normal messages (not the send status of one of the sender's own). Answers to the service itself come along (`dst` = its device): it ignores them as signs (it has them over its own link). So do copies of answers to the service's own calls sent to other devices (MINI F54: 0x204 / 0x219 / 0x21B to 201f, data equal to the call's) and, where a unit shows them, the service's own calls: the service recognises both by function, length and hash and drops them, which is why the hash covers the whole data.
+- **Rate:** whatever the sender likes; nbtevo-carplay-advanced sends a datagram when 8 records wait or the oldest has waited 100 ms, at most one per 50 ms, and counts the rest in `dropped`. The factory logic needs 4 picture calls within 3 s to start and any further call to hold, so dropping some is harmless.
+- **What the service does:** each record goes to every back end with a `seen()` hook (`backend.h`); most-hudterm runs it through the same path as its own link's messages, without counting answers to its own calls (those come over its own link), and counts a forwarded answer to another client's drawing call as that client's call (factory signs 1 and 2: the navigation's burst, cover). Once its own link has delivered another client's drawing call (a link that sees everything, such as HMIEmu's UDP port), forwarded records are ignored, or every call would count twice. Without a session the service still exits 60 s after its last app; records sent then go nowhere, which is fine.
 
 ## Events
 

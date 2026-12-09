@@ -18,6 +18,7 @@ static union {
   struct chs_m_bitmap bmp;
   struct chs_m_video vid;
   struct chs_m_pref pref;
+  struct chs_m_seen seen;
   uint64_t align;
 } g_pl;
 
@@ -83,6 +84,7 @@ static int payload_size(unsigned type)
     case CHS_M_BITMAP: return sizeof(struct chs_m_bitmap);
     case CHS_M_VIDEO: return sizeof(struct chs_m_video);
     case CHS_M_PREF_GET: case CHS_M_PREF_SET: return sizeof(struct chs_m_pref);
+    case CHS_M_SEEN: return sizeof(struct chs_m_seen);
     default: return -1;
   }
 }
@@ -240,6 +242,9 @@ static void on_request(const struct chs_hdr *h, const struct chs_addr *from, str
         core_prefs_changed();
       }
       break;
+    case CHS_M_SEEN: /* fire and forget: the sender (the HMI's DSI thread) never reads an answer */
+      core_seen(&g_pl.seen);
+      break;
     default:
       break;
   }
@@ -277,7 +282,7 @@ static void on_datagram(unsigned n, const struct chs_addr *from)
     }
     s->last_seen = svc_now();
   } else if (h.type != CHS_M_CAPS_REQ && h.type != CHS_M_AREA_REQ && h.type != CHS_M_PROBE_REQ &&
-             h.type != CHS_M_PREF_GET && h.type != CHS_M_PREF_SET) {
+             h.type != CHS_M_PREF_GET && h.type != CHS_M_PREF_SET && h.type != CHS_M_SEEN) {
     ipc_ack(from, 0, h.seq, CHS_E_NOSVC, 0);
     return;
   }

@@ -686,6 +686,28 @@ static void most_leave_marker(void *ctx)
   if (n) most_state_write(c, "most_marker", m);
 }
 
+/* CHS_M_SEEN: a MOST message the HMI plugin saw. Through the same path as our link's messages (term.c observe), so the three
+ * factory signs, the navigation's set-up answers and CarPlay's night mode work as they would if our client saw the bus. The
+ * service's own calls come back this way too (the HMI sees them as well): is_ours() drops them by function, length and hash. */
+static void most_seen(void *ctx, const struct chs_seen *m)
+{
+  struct most_ctx *c = (struct most_ctx *)ctx;
+  struct most_rx rx;
+  if (!c->opened) return;
+  rx.src = m->src;
+  rx.dst = m->dst;
+  rx.fb = m->fb;
+  rx.inst = m->inst;
+  rx.op = m->op;
+  rx.normal = 1; /* the sender forwards only normal messages, never the send status of one of its own */
+  rx.fkt = m->fkt;
+  rx.n = m->n;
+  rx.full = m->full;
+  rx.hash = m->hash;
+  rx.d = m->d;
+  term_on_seen(c, &rx);
+}
+
 const struct chs_backend chs_backend_most = {
   .name = "most-hudterm",
   .open = most_open,
@@ -707,4 +729,5 @@ const struct chs_backend chs_backend_most = {
   .forget = most_forget,
   .navi_here = 0,
   .leave_marker = most_leave_marker,
+  .seen = most_seen,
 };

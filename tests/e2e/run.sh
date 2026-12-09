@@ -46,8 +46,8 @@ if [ -n "$missing" ]; then
 fi
 
 mkdir -p "$T/bin"
-for h in freeport e2e_client; do
-  cc -std=gnu99 -Wall -Wextra -DCHS_HOST -I"$ROOT/include" -o "$T/bin/$h" "$ROOT/tests/e2e/$h.c" "$OUT/libclusterhud.a" || {
+for h in freeport e2e_client most_port; do
+  cc -std=gnu99 -Wall -Wextra -DCHS_HOST -I"$ROOT/include" -I"$ROOT/src/proto" -o "$T/bin/$h" "$ROOT/tests/e2e/$h.c" "$OUT/libclusterhud.a" || {
     echo "e2e: cannot build helper $h"; exit 1; }
 done
 
@@ -370,7 +370,46 @@ scenario_k() {
   end_scenario
 }
 
-for s in a b c d e f g h i j k; do
+# ---- (l) factory signs forwarded by the HMI plugin (CHS_M_SEEN), with the real MOST back end ------------------------------
+# The MINI F54 over DSI (2026-12-09): the service's own client never sees BMW's navigation draw; the HMI plugin forwards what it
+# sees. Here the service is built with the MOST back end (WITH=most), its link (link_udp.c) talks to most_port, which only logs
+# the calls; the family is fixed (mini-f5x-hud, type 0). BMW's navigation is one SEEN datagram: the cluster's answers to four
+# of its picture calls, which is what the HMI sees of it.
+
+scenario_l() {
+  new_env l
+  B=$T/most-build
+  if ! make -C "$ROOT" OUT="$B" WITH=most "$B/clusterhud-svc" > "$D/make.out" 2>&1; then
+    SKIPPED="$SKIPPED l(no WITH=most build)"; echo "  skip (make WITH=most failed: $D/make.out)"; return
+  fi
+  echo mini-f5x-hud > "$CLUSTERHUD_HOME/prefs/family"
+  echo 0 > "$CLUSTERHUD_HOME/prefs/most_tx"
+  echo 2 > "$CLUSTERHUD_HOME/prefs/log"
+  CALLS=$D/calls.log; : > "$CALLS"
+  "$T/bin/most_port" listen "$D/most.port" "$CALLS" &
+  P=$!; PIDS="$PIDS $P"
+  wait_until 5 test -s "$D/most.port" || { fail "most_port up"; end_scenario; return; }
+  CHS_MOST_UDP=127.0.0.1:$(cat "$D/most.port") "$B/clusterhud-svc" > "$D/svc.out" 2>&1 &
+  SVC=$!; PIDS="$PIDS $SVC"
+  check "service up with the MOST back end" wait_for "$CHS_SHM_DIR/clusterhud.log" 'core: back end most-hudterm open' 5
+  start_nav nav-l --step-ms 200; NL=$NAV_OUT
+  check "nav OWNED on the HUD" wait_for "$NL" '^EV OWNED d=1 a=0' 5
+  check "the picture goes out on the MOST port" wait_for "$CALLS" '^call 21d' 5
+  "$T/bin/most_port" seen "$CHS_PORT" 220 21d 21d 20e
+  check "FACTORY begin event from the forwarded burst" wait_for "$NL" '^EV FACTORY d=1 a=[0-9]+ detail=1' 5
+  check "the service logs the SEEN records" grep -q 'MOST messages from another process (SEEN)' "$CHS_SHM_DIR/clusterhud.log"
+  sleep 1              # what was on its way when the burst came
+  before=$(lines "$CALLS")
+  sleep 2              # the demo sends every 200 ms: anything that got through shows here
+  check "no call on the MOST port while BMW holds the HUD ($before -> $(lines "$CALLS"))" test "$before" = "$(lines "$CALLS")"
+  check "FACTORY end event 5 s after the last forwarded call" wait_for "$NL" '^EV FACTORY d=1 a=[0-9]+ detail=0' 6
+  check "RESUMED after factory" wait_for "$NL" '^EV RESUMED d=1 a=0' 5
+  check "the picture is drawn again" wait_after "$CALLS" "$before" '^call 21d' 5
+  stop_proc "$NAV_PID"
+  end_scenario
+}
+
+for s in a b c d e f g h i j k l; do
   case "${E2E_ONLY:-$s}" in *"$s"*) scenario_$s ;; esac
 done
 

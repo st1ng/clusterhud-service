@@ -862,4 +862,5 @@ const struct chs_backend chs_backend_ric = {
   ric_clear, ric_forget,
   ric_navi_here,
   ric_leave_marker,
+  0, /* seen: the factory session's own route start / stop is the sign here */
 };

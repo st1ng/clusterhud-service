@@ -535,6 +535,85 @@ static void t_factory(void)
   teardown();
 }
 
+/* SEEN: MOST messages another process saw (the HMI plugin), with session 0 and never answered: each record to the back end's
+ * seen(), at most CHS_SEEN_MAX, then its tick(). A wrong size is dropped, an unknown session gets NOSVC as for any request. */
+static void seen_dg(uint8_t *dg, uint32_t session, uint8_t count, uint16_t dropped)
+{
+  struct chs_hdr h;
+  struct chs_m_seen m;
+  unsigned k;
+  memset(&m, 0, sizeof m);
+  m.count = count;
+  m.dropped = dropped;
+  for (k = 0; k < CHS_SEEN_MAX; k++) {
+    struct chs_seen_rec *r = &m.rec[k];
+    r->src = 0x2000;
+    r->dst = 0x0101;
+    r->fb = 0x82;
+    r->inst = 0;
+    r->op = 6;
+    r->fkt = (uint16_t)(k & 1 ? 0x21D : 0x220);
+    r->n = 4;
+    r->full = 300;
+    r->hash = 0x12345670u + k;
+    r->d[0] = (uint8_t)(0x10 + k);
+    r->age_ms = 20;
+  }
+  h.magic = CHS_MAGIC;
+  h.version = CHS_WIRE_VERSION;
+  h.type = CHS_M_SEEN;
+  h.session = session;
+  h.seq = 9;
+  memcpy(dg, &h, sizeof h);
+  memcpy(dg + sizeof h, &m, sizeof m);
+}
+
+static void t_seen(void)
+{
+  struct client p;
+  uint8_t dg[sizeof(struct chs_hdr) + sizeof(struct chs_m_seen)];
+  struct chs_m_ack ack;
+  int mark, ticks;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&p, "hmi"); /* no HELLO: the HMI plugin never opens a session */
+  mark = g_nlog;
+  ticks = g_fk[0].ticks;
+  seen_dg(dg, 0, 2, 0);
+  cl_send_raw(&p, dg, sizeof dg);
+  pump();
+  cl_pump_wait(&p, 50);
+  CHECK_EQ(p.nq, 0); /* not answered */
+  CHECK_EQ(fk_count_from(mark, "0:seen 2000>0101 82/00 fkt 220 op 6 n 4 full 300 hash 12345670 d0 10"), 1);
+  CHECK_EQ(fk_count_from(mark, "0:seen 2000>0101 82/00 fkt 21d op 6 n 4 full 300 hash 12345671 d0 11"), 1);
+  CHECK_EQ(fk_count_from(mark, "0:seen "), 2);
+  CHECK(g_fk[0].ticks > ticks);
+  /* count above CHS_SEEN_MAX: the first 8 only */
+  mark = g_nlog;
+  seen_dg(dg, 0, 200, 3);
+  cl_send_raw(&p, dg, sizeof dg);
+  pump();
+  CHECK_EQ(fk_count_from(mark, "0:seen "), CHS_SEEN_MAX);
+  /* a datagram one byte short: dropped */
+  mark = g_nlog;
+  seen_dg(dg, 0, 2, 0);
+  cl_send_raw(&p, dg, sizeof dg - 1);
+  pump();
+  CHECK_EQ(fk_count_from(mark, "0:seen "), 0);
+  /* a session that does not exist: NOSVC, nothing passed on */
+  mark = g_nlog;
+  cl_clear(&p);
+  seen_dg(dg, 0x7777, 2, 0);
+  cl_send_raw(&p, dg, sizeof dg);
+  pump();
+  cl_pump_wait(&p, 50);
+  CHECK(cl_take_ack(&p, &ack) && ack.code == CHS_E_NOSVC);
+  CHECK_EQ(fk_count_from(mark, "0:seen "), 0);
+  cl_close(&p);
+  teardown();
+}
+
 /* steps the clock and repeats the guidance of g_ca (state g_ga) and g_cb every 2 s, like an app that is still talking */
 static struct chs_guidance g_ga;
 static struct client *g_ca, *g_cb;
@@ -1943,6 +2022,7 @@ int main(void)
   t_lease();
   t_pid_gone();
   t_factory();
+  t_seen();
   t_urgency();
   t_near();
   t_navi_here();

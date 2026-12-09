@@ -34,6 +34,9 @@ struct fake {
   uint8_t refuse_n;               /* ... this many times (0xFF: always) */
   uint16_t refuse_h_lo, refuse_h_hi; /* refuse every call but ImageGetSize on handles lo..hi (handles a 6WB does not have) */
   uint8_t echo;                   /* our calls come back as the head unit's node 0x2000 sends them */
+  uint8_t hmi_echo;               /* ... are seen by the HMI only (the F54 over DSI): queued in hq for the test to forward (SEEN) */
+  struct { uint8_t inst, n; uint16_t fkt; uint32_t full, hash; uint8_t d[32]; } hq[256];
+  unsigned hqn;
   struct { uint16_t h, w, ht; } size[16];
   unsigned nsize;
   struct fake_rx q[512];
@@ -152,6 +155,15 @@ static int fake_send(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst
   hexline(f, head, fkt, d, n);
   f->calls++;
   if (f->echo) fake_push(f, 0x2000, l->host_of[inst == 2], fb, inst, fkt, MOST_OP_START_RA, 1, d, n);
+  if (f->hmi_echo && f->hqn < 256) {
+    unsigned k = f->hqn++;
+    f->hq[k].inst = inst;
+    f->hq[k].fkt = fkt;
+    f->hq[k].n = (uint8_t)(n > 32 ? 32 : n);
+    f->hq[k].full = n;
+    f->hq[k].hash = most_hash(d, n);
+    memcpy(f->hq[k].d, d, f->hq[k].n);
+  }
   if (tx == 4 && f->refuse_batch) {
     uint8_t a[3] = { 0, 0, 0x41 };
     fake_push(f, l->host_of[inst == 2], l->self, MOST_FB_HUD, inst, F_BATCH, MOST_OP_ERRORACK, 1, a, 3);

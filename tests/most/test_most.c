@@ -41,11 +41,21 @@ static int g_fail, g_checks;
 static uint32_t g_now = 1000;
 static uint32_t now_ms(void) { return g_now; }
 static int g_verbose;
+static char BLOG[1 << 16]; /* the back end's own log lines (bcount), since the last open_be() / clear_log() */
+static unsigned g_blen;
 static void logf_(int level, const char *fmt, ...)
 {
   va_list ap;
-  if (!g_verbose) return;
   (void)level;
+  va_start(ap, fmt);
+  if (g_blen < sizeof BLOG - 512) {
+    int k = vsnprintf(BLOG + g_blen, sizeof BLOG - g_blen - 1, fmt, ap);
+    if (k > 0) g_blen += (unsigned)k < sizeof BLOG - g_blen - 2 ? (unsigned)k : 0;
+    BLOG[g_blen++] = '\n';
+    BLOG[g_blen] = 0;
+  }
+  va_end(ap);
+  if (!g_verbose) return;
   va_start(ap, fmt);
   vfprintf(stderr, fmt, ap);
   va_end(ap);
@@ -135,15 +145,75 @@ static int open_be(void)
   env.changed = changed;
   env.core = 0;
   g_chg = 0;
+  g_blen = 0;
+  BLOG[0] = 0;
   chs_most_use_link(&F->link);
   return B->open(&env, &C);
 }
+/* CHS_M_SEEN as the core hands it on: one message another process (the HMI plugin) saw */
+static void seen(uint16_t src, uint16_t dst, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const uint8_t *d, unsigned n)
+{
+  struct chs_seen s;
+  s.src = src;
+  s.dst = dst;
+  s.fb = fb;
+  s.inst = inst;
+  s.op = op;
+  s.reserved = 0;
+  s.fkt = fkt;
+  s.n = (uint16_t)(n > 32 ? 32 : n); /* CHS_SEEN_DATA */
+  s.full = n;
+  s.hash = most_hash(d, n);
+  s.d = d;
+  B->seen(C, &s);
+  B->tick(C);
+}
+static unsigned g_hmi_fwd; /* our own calls the HMI forwarded back (hmi_echo) */
 static void run(uint32_t ms)
 {
   uint32_t t;
+  unsigned k;
   for (t = 0; t < ms; t += 10) {
     g_now += 10;
     B->tick(C);
+    for (k = 0; F->hmi_echo && k < F->hqn; k++) { /* what the HMI forwards of each of our calls, 10 ms later: */
+      struct chs_seen s;
+      uint16_t fkt = F->hq[k].fkt;
+      memset(&s, 0, sizeof s);
+      s.fb = MOST_FB_HUD;
+      s.inst = F->hq[k].inst;
+      s.fkt = fkt;
+      /* the call itself, from the node's address (as hud.h's isOurs comment has it; not in any car log so far) */
+      s.src = 0x2000;
+      s.dst = F->link.host_of[F->hq[k].inst == 2];
+      s.op = MOST_OP_START_RA;
+      s.n = F->hq[k].n;
+      s.full = F->hq[k].full;
+      s.hash = F->hq[k].hash;
+      s.d = F->hq[k].d;
+      B->seen(C, &s);
+      /* the cluster's answer to us (the fake's answer: our first 8 bytes) */
+      s.src = s.dst;
+      s.dst = F->link.self;
+      s.op = MOST_OP_RESULTACK;
+      s.n = (uint16_t)(F->hq[k].full > 8 ? 8 : F->hq[k].full);
+      s.full = s.n;
+      s.hash = most_hash(F->hq[k].d, s.n);
+      B->seen(C, &s);
+      /* and its copy to the navigation's client, data equal to our call's (F54 2026-12-02: 204 / 219 / 21B to 201f) */
+      if (fkt == F_SETVIS || fkt == F_LINEWIDTH || fkt == F_FILLCOLOR) {
+        s.dst = 0x201f;
+        s.n = F->hq[k].n;
+        s.full = F->hq[k].full;
+        s.hash = F->hq[k].hash;
+        B->seen(C, &s);
+      }
+      g_hmi_fwd++;
+    }
+    if (F->hmi_echo && F->hqn) {
+      F->hqn = 0;
+      B->tick(C);
+    }
   }
 }
 static void close_be(void) { B->close(C); }
@@ -151,6 +221,18 @@ static void clear_log(void)
 {
   F->loglen = 0;
   LOG[0] = 0;
+  g_blen = 0;
+  BLOG[0] = 0;
+}
+static unsigned bcount(const char *s) /* in the back end's log */
+{
+  unsigned n = 0;
+  const char *p = BLOG;
+  while ((p = strstr(p, s)) != 0) {
+    n++;
+    p += strlen(s);
+  }
+  return n;
 }
 static unsigned count(const char *s)
 {
@@ -847,6 +929,108 @@ static void t_factory(void)
     run(50);
     CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
   }
+  close_be();
+}
+
+/* Factory take-over through messages the HMI plugin forwards (CHS_M_SEEN): the MINI F54 over DSI, 2026-12-09. The service's own
+ * link delivers no other client's call (no echo), the HMI sees all of them, ours included. Round trip: BMW's navigation starts
+ * guiding (its burst) -> BMW's output holds the HUD, nothing of ours goes out; it keeps drawing -> held; it stops -> released
+ * after 5 s and our kept drawing is drawn again. HUDSelection and a link that does deliver foreign calls as well. */
+static void t_factory_seen(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  uint8_t d[8] = { 0, 5, 0, 1, 0, 0x10, 0, 0x20 };
+  unsigned i, k;
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  F->hmi_echo = 1;
+  g_hmi_fwd = 0;
+  CHECK(open_be() == 0);
+  run(100);
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  /* our own picture, every call of it forwarded back: never taken for another client */
+  CHECK(g_hmi_fwd >= 5 && B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("other client") == 0);
+  CHECK(count(" 204:") >= 1); /* SetVisibility went out: its answer's copy to 201f was forwarded too, and dropped as ours */
+  /* BMW's navigation starts: RemoveAll, polygons, the buffer swap. The HMI sees the cluster's answers to the navigation's client
+   * (0101 -> 201f, op D), not the calls */
+  g_chg = 0;
+  clear_log();
+  for (i = 0; i < 4; i++) {
+    d[2] = (uint8_t)i;
+    seen(0x0101, 0x201f, 0x82, 0, i == 0 ? F_REMOVEALL : i == 3 ? F_SWITCHVIS : F_POLYGON, MOST_OP_RESULTACK, d, 3);
+  }
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1 && (g_chg & CHS_CHG_FACTORY));
+  CHECK(bcount("4 picture calls in 3 s") == 1);
+  /* it keeps drawing a picture a second for 8 s; CarPlay sends a new maneuver meanwhile (the core would not, but nothing goes out) */
+  g = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 120, "Lindenallee", 2);
+  CHECK(show(CHS_DISPLAY_HUD, &g) == CHS_OK);
+  for (k = 0; k < 8; k++) {
+    run(1000);
+    d[2] = (uint8_t)(0x40 + k);
+    seen(0x0101, 0x201f, 0x82, 0, k & 1 ? F_SETTEXT : F_POLYGON, MOST_OP_RESULTACK, d, 3);
+    CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  }
+  CHECK(count(" t0 ") == 0); /* silence on the HUD while BMW draws */
+  /* the route ends: 5 s without its calls */
+  run(4800);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1 || B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  run(400);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  run(1500);
+  dump("factory_seen");
+  {
+    char h[128];
+    t16(h, 2, "Lindenallee"); /* the kept drawing again, without a call of the core */
+    CHECK(count(" 21d:") == 1 && count(h) == 1);
+  }
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0); /* our redraw, forwarded back, is ours */
+  /* HUDSelection status the cluster sends the HMI: bit 4000 off under our picture */
+  {
+    uint8_t on[2] = { 0x7c, 0x78 }, off[2] = { 0x3c, 0x78 };
+    seen(0x0101, 0x205a, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, on, 2);
+    CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+    seen(0x0101, 0x205a, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, off, 2);
+    CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+    seen(0x0101, 0x205a, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, on, 2);
+    CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  }
+  /* the cluster's answers to us, also seen by the HMI: not counted twice (on_answer only for our link's own) */
+  {
+    uint32_t before = F->calls;
+    uint8_t a[3] = { 0, 5, 0 };
+    for (i = 0; i < 20; i++) seen(0x0101, F->link.self, 0x82, 0, F_POLYGON, MOST_OP_RESULTACK, a, 3);
+    CHECK(F->calls == before && B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  }
+  /* another client's calls themselves, if a unit forwards those: the same rules */
+  run(5000);
+  for (i = 0; i < 4; i++) {
+    d[2] = (uint8_t)(0x60 + i);
+    seen(0x2000, 0x0101, 0x82, 0, F_POLYGON, MOST_OP_START_RA, d, 8);
+  }
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  close_be();
+
+  /* a link that delivers other clients' calls itself (HMIEmu over UDP): forwarded copies are not used, or every call counts twice */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(100);
+  show(CHS_DISPLAY_HUD, &g);
+  run(1000);
+  d[2] = 0x70;
+  fake_inject(0x0103, 0x0101, 0x82, 0, F_SETTEXT, MOST_OP_START_RA, d, 4); /* covers, 4 s */
+  run(4200);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("not used") == 1);
+  for (i = 0; i < 4; i++) {
+    d[2] = (uint8_t)(0x80 + i);
+    seen(0x2000, 0x0101, 0x82, 0, F_POLYGON, MOST_OP_START_RA, d, 8);
+  }
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
   close_be();
 }
 
@@ -1641,6 +1825,7 @@ int main(void)
   T(t_text);
   T(t_factory);
   T(t_factory_redraw);
+  T(t_factory_seen);
   T(t_sel_poll);
   T(t_bitmap);
   T(t_tones);
