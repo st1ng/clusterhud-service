@@ -121,7 +121,7 @@ Files in `$CLUSTERHUD_HOME/prefs/`, one per key; content is the value, an absent
 | `urgent_off_<app>` | any | the app's urgency is ignored (its near turn still counts) |
 | `near_off_<app>` | any | the app's near turn no longer counts as `HIGH` (rule 6); with it an extended bitmap can cover that app's guidance |
 | `standalone` | any | the service owns nothing |
-| `keep` | any | service stays up with no session |
+| `keep` | any | service stays up with no session (also the environment variable `CHS_KEEP`, set by EntryNav2's optional `clusterhud.service`) |
 | `family` | a family name | skips detection |
 | `log` | `0`–`2` | log level, to `/dev/shmem/clusterhud.log` |
 | `most_tx` | `0`, `1` or `4` | forces the MOST transmission type (read when the service starts) |
