@@ -206,6 +206,7 @@ struct most_term {
   uint8_t sel_known, sel_tries;
   uint16_t sel_val;
   uint32_t sel_lost_ms, sel_rel_ms;
+  uint32_t sel_poll_ms;             /* last HUDSelection Get of our own (factory.c) */
   uint8_t factory_last;
 
   /* bitmaps */
@@ -251,7 +252,10 @@ struct most_ctx {
   uint32_t scratch_n;
   struct chs_drawing drawing;      /* a drawing fitted to the unit, while it is sent */
   struct chs_drawing kept[2];       /* per terminal: the app's GUIDANCE drawing */
-  uint8_t tmp[2100];                /* one call assembled for the link */
+  uint8_t tmp[32200];               /* one call assembled for the link (switch bmp_seg: up to 32000 + header) */
+  uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
+  uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
+  uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
 };
 
 /* most.c */

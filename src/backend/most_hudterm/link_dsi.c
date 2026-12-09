@@ -82,7 +82,7 @@ static void unlock(void) { __sync_lock_release(&g_lock); }
 
 /* request buffer: little-endian integers aligned from the start of the payload (DSI stream) */
 struct buf {
-  uint8_t b[2200];
+  uint8_t b[32400]; /* one call up to 32000 data bytes (switch bmp_seg) */
   uint32_t n;
 };
 static void b_align(struct buf *p, uint32_t a)

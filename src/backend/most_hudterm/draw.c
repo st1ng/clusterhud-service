@@ -774,10 +774,12 @@ static uint16_t surface_of(struct most_term *t, const struct chs_profile_bitmap 
 uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx)
 {
   uint8_t ttx = term_tx(c, t);
-  uint32_t big = b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes : 2002;
+  /* the profile's figure only when it is for type 1 (bmp.most_tx 1): the MINI's 438 is the control channel's, and with it type 1
+   * sent 17 calls of 438 bytes, ~104 ms each, as on type 0 (F54, 2026-12-09) */
+  uint32_t big = b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes : 2002;
   if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1)) || ttx == 1) {
     *tx = 1;
-    return big;
+    return c->pref_seg ? c->pref_seg : big;
   }
   *tx = MOST_TX_TERM;
   if (ttx == 4) return MOST_REC_MAX - 10;
@@ -836,7 +838,7 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   if (need > c->scratch_n) return limit(lim, CHS_LIM_BYTES, (int32_t)c->scratch_n, (int32_t)need);
   out = c->comp + (t->slot ? c->comp_n : 0);
   max = b->max_picture_bytes && b->max_picture_bytes < c->comp_n ? b->max_picture_bytes : c->comp_n;
-  r = b->c05_format == 0x81 ? chs_c05_rle32(p, out, max, c->scratch) : chs_c05_rle16(p, b->colours, out, max, c->scratch);
+  r = b->c05_format == 0x81 ? chs_c05_rle32(p, out, max, c->scratch) : chs_c05_rle16(p, c->pref_col == 1 ? 0 : c->pref_col ? c->pref_col : b->colours, out, max, c->scratch);
   if (r < 0) return limit(lim, CHS_LIM_BYTES, (int32_t)max, -r);
   if (r == 0) return CHS_E_ARG;
   seg = bmp_seg_bytes(c, t, b, &tx);

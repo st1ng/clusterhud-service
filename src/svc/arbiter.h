@@ -40,6 +40,7 @@ struct arb_env {
   char    order[CHS_DISPLAYS][CHS_AREAS][ARB_ORDER_MAX][16];
   char    off_app[ARB_ORDER_MAX][16];        /* switches off_<app> */
   char    urgent_off[ARB_ORDER_MAX][16];     /* switches urgent_off_<app> */
+  char    near_off[ARB_ORDER_MAX][16];       /* switches near_off_<app>: its near turn does not count as HIGH (rule 6) */
   uint8_t standalone;                        /* service steps aside: nobody owns anything */
 };
 

@@ -168,6 +168,18 @@ if [ ${#objs[@]} -gt 0 ]; then
   echo "draw library: ${#objs[@]} objects"
 fi
 
+# ---- car-side tools: preload libraries run as CHS_TOOL="..." LD_PRELOAD=<lib> /bin/cat (tools/target/*.c), each with the client in -----
+for t in tools/target/*.c; do
+  [ -f "$t" ] || continue
+  n=$(basename "$t" .c | tr _ -)
+  mkdir -p "$B/tools"
+  clang "${CF[@]}" "${CC_FLAGS[@]}" -c "$t" -o "$B/tools/$n.o"
+  compile client -- src/client src/maneuver src/port
+  "${LD[@]}" -soname "lib$n.so" -o "$OUT/lib$n.so" "$B/tools/$n.o" "${objs[@]}" "${LIBS[@]}"
+  check5 "$OUT/lib$n.so"
+  list_imports "$OUT/lib$n.so"
+done
+
 # the version the apps ship next to the service (docs/ARCHITECTURE.md, "Installing the service"): one line, major.minor.patch
 [ -f VERSION ] || die "VERSION is missing"
 read -r CHS_VERSION < VERSION || true

@@ -113,11 +113,12 @@ static void load_order(char dst[ARB_ORDER_MAX][16], const char *val)
  * urgent_off, standalone, display off) and the flags the core itself reads. */
 void prefs_load(struct arb_env *env, const struct svc_session *sess, struct prefs_flags *f)
 {
-  unsigned d, a, i, no = 0, nu = 0;
+  unsigned d, a, i, no = 0, nu = 0, nn = 0;
   char key[40], val[168];
   memset(env->order, 0, sizeof env->order);
   memset(env->off_app, 0, sizeof env->off_app);
   memset(env->urgent_off, 0, sizeof env->urgent_off);
+  memset(env->near_off, 0, sizeof env->near_off);
   for (d = 0; d < CHS_DISPLAYS; d++) {
     chs_scopy(key, "off_", sizeof key);
     chs_scat(key, k_display[d], sizeof key);
@@ -140,6 +141,9 @@ void prefs_load(struct arb_env *env, const struct svc_session *sess, struct pref
     chs_scopy(key, "urgent_off_", sizeof key);
     chs_scat(key, sess[i].app, sizeof key);
     if (nu < ARB_ORDER_MAX && exists(key)) chs_scopy(env->urgent_off[nu++], sess[i].app, 16);
+    chs_scopy(key, "near_off_", sizeof key);
+    chs_scat(key, sess[i].app, sizeof key);
+    if (nn < ARB_ORDER_MAX && exists(key)) chs_scopy(env->near_off[nn++], sess[i].app, 16);
   }
   env->standalone = (uint8_t)exists("standalone");
   f->keep = (uint8_t)exists("keep");

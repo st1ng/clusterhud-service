@@ -41,9 +41,22 @@ int chs_spawn_service(void)
  * known to work in the car): spawnle(P_NOWAITO, "/bin/ksh", "ksh", "-c", <script>, 0, envp) with a script that runs
  *   LD_PRELOAD=<lib> /bin/cat < /dev/null > /dev/null 2>&1
  * P_NOWAITO: the child is not ours to wait for and outlives the app. /bin/cat is only a host process: the preload's
- * constructor runs the service and ends the process (src/svc/main_qnx.c). The environment has PATH only, as there. Static
- * buffer: no heap. The directory goes into the script in single quotes, so a quote in it is refused (the default is used). */
+ * constructor runs the service and ends the process (src/svc/main_qnx.c). Static buffers: no heap. The directory goes into
+ * the script in single quotes, so a quote in it is refused (the default is used).
+ *
+ * The environment: the app's own values of the names below, never all of it (the app's LD_PRELOAD must not reach the service).
+ * PATH alone was not enough in the car (F54, 2026-12-09): the MOST back end dlopens libsys_dsi_colibry.gpp.so.8 from /opt/sys/lib,
+ * which loads only with the unit's LD_LIBRARY_PATH ("most: ... not found", nothing drawn); with mm-ipod's LD_LIBRARY_PATH and DSI
+ * variables the same service found the HUD at once. Without an LD_LIBRARY_PATH in the app the default below is used. */
 static char g_script[512];
+static char g_envbuf[2048];
+static char *g_envp[16];
+
+static const char *const k_env_names[] = {
+  "LD_LIBRARY_PATH", "DSI_IP_ADDRESS", "DSI_APS_PARTITION_NAME", "COMMONAPI_DSI_CONFIG", "COMMONAPI_SOMEIP_CONFIG",
+  "COMMONAPI_SOMEIP_SERVICES", "SOMEIP_CONFIG", "MALLOC_MMAP_NOZERO", 0};
+#define CHS_DEFAULT_PATH "PATH=/boot/bin:/bin:/usr/bin:/proc/boot:/opt/sys/bin"
+#define CHS_DEFAULT_LDPATH "/boot/lib:/lib:/opt/sys/lib:/opt/share/lib"
 
 static int put(char *dst, int at, int cap, const char *s)
 {
@@ -52,9 +65,37 @@ static int put(char *dst, int at, int cap, const char *s)
   return at;
 }
 
+/* one NAME=value into g_envbuf at *at; 0 when it did not fit */
+static char *env_put(int *at, const char *name, const char *val)
+{
+  char *s = g_envbuf + *at;
+  int n = *at;
+  n = put(g_envbuf, n, (int)sizeof g_envbuf, name);
+  n = put(g_envbuf, n, (int)sizeof g_envbuf, "=");
+  n = put(g_envbuf, n, (int)sizeof g_envbuf, val);
+  if (n >= (int)sizeof g_envbuf - 1) { g_envbuf[*at] = 0; return 0; }
+  *at = n + 1;
+  return s;
+}
+
+static void build_env(void)
+{
+  int at = 0, k = 0, i;
+  const char *v;
+  char *s;
+  g_envp[k++] = (char *)CHS_DEFAULT_PATH;
+  for (i = 0; k_env_names[i] && k < (int)(sizeof g_envp / sizeof g_envp[0]) - 1; i++) {
+    v = getenv(k_env_names[i]);
+    if ((!v || !*v) && i == 0) v = CHS_DEFAULT_LDPATH;
+    if (!v || !*v) continue;
+    s = env_put(&at, k_env_names[i], v);
+    if (s) g_envp[k++] = s;
+  }
+  g_envp[k] = 0;
+}
+
 int chs_spawn_service(void)
 {
-  static char *const envp[] = {(char *)"PATH=/bin:/usr/bin:/proc/boot", 0};
   const char *home = getenv("CLUSTERHUD_HOME");
   const char *p;
   int n;
@@ -68,7 +109,8 @@ int chs_spawn_service(void)
   n = put(g_script, n, (int)sizeof g_script, home);
   n = put(g_script, n, (int)sizeof g_script, "/libclusterhud-svc.so' /bin/cat < /dev/null > /dev/null 2>&1");
   if (n >= (int)sizeof g_script - 1) return -1; /* cut short: do not run half a command */
-  if (spawnle(P_NOWAITO, "/bin/ksh", "ksh", "-c", g_script, (char *)0, envp) == -1) return -1;
+  build_env();
+  if (spawnle(P_NOWAITO, "/bin/ksh", "ksh", "-c", g_script, (char *)0, g_envp) == -1) return -1;
   return 0;
 }
 

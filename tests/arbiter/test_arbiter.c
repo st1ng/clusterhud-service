@@ -41,6 +41,7 @@ struct envspec {
   const char *order[2][3];     /* space separated app ids */
   const char *off_app;         /* space separated */
   const char *urgent_off;      /* space separated */
+  const char *near_off;        /* space separated */
 };
 
 struct expect {
@@ -244,6 +245,12 @@ static const struct tcase cases[] = {
   { "r6 urgent_off removes HIGH but not near", { .urgent_off = "a b", .order = { { 0 }, { "c" } } }, 3,
     { C(1, "a", HU, G, KG, KG, HI, 0, 0, 50), C(2, "b", HU, G, KG, KG, HI, 0, 1, 10), P(3, "c", HU, G, KG, 60) },
     { E(HU, G, 2, ARB_WHY_NEAR, KG), END } },
+  { "r6 near_off removes the near turn (and only it)", { .urgent_off = "a", .near_off = "b", .order = { { 0 }, { "c" } } }, 3,
+    { C(1, "a", HU, G, KG, KG, HI, 0, 0, 50), C(2, "b", HU, G, KG, KG, NRM, 0, 1, 10), P(3, "c", HU, G, KG, 60) },
+    { E(HU, G, 3, ARB_WHY_ORDER, KG), END } },
+  { "r6 near_off keeps the app's explicit urgency", { .near_off = "b", .order = { { 0 }, { "c" } } }, 2,
+    { C(2, "b", HU, G, KG, KG, HI, 0, 1, 10), P(3, "c", HU, G, KG, 60) },
+    { E(HU, G, 2, ARB_WHY_URGENT, KG), END } },
   /* ---- rule 7: user order ---- */
   { "r7 listed beats unlisted, even older", { .order = { { 0 }, { "a" } } }, 2,
     { P(1, "a", HU, G, KG, 10), P(2, "b", HU, G, KG, 50) },
@@ -441,6 +448,7 @@ static void build_env(const struct envspec *sp, struct arb_env *e)
   }
   fill_list(e->off_app, sp->off_app);
   fill_list(e->urgent_off, sp->urgent_off);
+  fill_list(e->near_off, sp->near_off);
 }
 
 static uint32_t g_rng = 12345;

@@ -288,6 +288,17 @@ static void read_prefs(struct most_ctx *c)
     c->pref_tx = (int8_t)(w[0] - '0');
     most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
   }
+  c->sel_poll = (uint8_t)(most_pref_word(c, "hud_sel_poll", w, sizeof w) == 0);
+  c->pref_col = 0;
+  if (most_pref_num(c, "bmp_colours", v, 1) == 1 && v[0] >= 1 && v[0] <= 255) { /* 1: no cut, all 32768 colours of RGB555 */
+    c->pref_col = (uint8_t)v[0];
+    most_log(c, 1, "most: bitmaps in %u colours (switch bmp_colours; 1 = no cut)", (unsigned)c->pref_col);
+  }
+  c->pref_seg = 0;
+  if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= 32000) {
+    c->pref_seg = (uint16_t)v[0];
+    most_log(c, 1, "most: bitmap segments of %u bytes on type 1 (switch bmp_seg)", (unsigned)c->pref_seg);
+  }
   /* hud_fill, hud_blink, hud_colour, hud_outline, hud_convex and hud_box of 1.5.2 are about looks: the apps' settings now */
   c->comma = (uint8_t)(most_pref_word(c, "hud_comma", w, sizeof w) == 0);
   c->pts_pref = 0;

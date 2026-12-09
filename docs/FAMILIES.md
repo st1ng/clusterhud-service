@@ -59,15 +59,20 @@ Reference documents for the detail behind these tables:
 | Bitmap origin range | x down to -158 | car |
 | Bitmap extended box | about 410x119 visible at x = -158, y = 0 | car |
 | Extended covers | GUIDANCE (layer order frame3 > frame2/frame1; speed and limit stay on top) | car |
-| Colours after conversion | 8 (median cut) on the path used so far | car |
-| Segment bytes | 438 per call on the control channel; 2 KB calls over MOST High not yet tried | car |
-| Time per picture | about 2 s at 18 calls | car |
+| Colours after conversion | 8 (median cut) by default; 64, 128 and no cut (`bmp_colours`) look better and cost about the same time | car 2026-12-09 |
+| Segment bytes | 438 per call on the control channel; over MOST High (type 1) one call of 2002 bytes and more: the unit JOINS the blocks (one C05 of ~20 KB drew whole; both emulators draw only the first 2002 bytes) | car 2026-12-09 |
+| Time per picture | type 0: ~100 ms a call (248x116 bands: 17 calls, 1.8 s); type 1: 7 KB in one call 0.7 s with a first picture's 4 extra calls; later pictures (C05 + one call) 200-400 ms, full width, any colour count | car 2026-12-09 |
 | SIDE and MAP | same surface 0x13: they exclude each other | car |
 | Needs | HUD coded; guidance needs HUDSelection Navi flag | car |
 | Day palette | from the firmware's day table (docs/HUD_COLOURS.md); not checked on the car | ref |
 | Colour table | HUD_COLOURS.md MINI F5x, classic design (FR coding byte 0x55 bits 1..0 = 1), day and night read from the firmware; the ID5 design is not reported | fw |
 | In emulation | needs the older units and `INIC_SEGMENT=45` exported before `run_live.sh`: the stand-in interface chip otherwise passes calls whole and the unit ignores any call over 50 data bytes (arrows, long texts, bitmaps). The car's MOST stack segments by itself | emu |
 | Type 4 in emulation | batches are not answered; the back end falls back to type 0 and remembers it | emu |
+| Type 4 in the car | batches answered only with errors: fall-back to type 0, kept; type 1 forced: guidance refresh 480 ms (type 0: 1200 ms) | car 2026-12-09 |
+| ImageGetSize | answers for picture 5 (120x72) and 0x13 (250x116); other forms refused (op 9, code 05) | car 2026-12-09 |
+| HUDSelection | 7c78 (0x4000 set) when asked by the service; unchanged while BMW's navigation draws | car 2026-12-09 |
+| Factory over DSI | the service sees no other client's calls and no status sent to the HMI: no factory sign reaches it (BMW's arrow drew over ours, then the HUD stayed blank). The HMI process does see them ("HUD seen 0101>205a") | car 2026-12-09 |
+| Service start | needs the unit's LD_LIBRARY_PATH (libsys_dsi_colibry.gpp.so.8's dependencies in /opt/sys/lib): the client passes it and the DSI variables | car 2026-12-09 |
 
 ## mini-digital — MINI F5x/F60 digital cluster (IC_MID-G3_5, unit 6690)
 

@@ -162,7 +162,8 @@ static uint8_t rule56_level(const struct arb_env *e, const struct arb_claim *c, 
   if (u && in_set(e->urgent_off, c->app)) u = CHS_URGENT_NORMAL;
   if (u == CHS_URGENT_CRITICAL) { *why = ARB_WHY_URGENT; return LV_CRITICAL; } /* rule 5 */
   if (u == CHS_URGENT_HIGH) { *why = ARB_WHY_URGENT; return LV_HIGH; }         /* rule 6 */
-  if (c->near && c->area == CHS_AREA_GUIDANCE && k) {                           /* rule 6, near */
+  /* rule 6, near; near_off_<app> takes it away (car 2026-12-09: the user's full-width map over CarPlay's arrow) */
+  if (c->near && c->area == CHS_AREA_GUIDANCE && k && !in_set(e->near_off, c->app)) {
     *why = ARB_WHY_NEAR;
     return LV_HIGH;
   }

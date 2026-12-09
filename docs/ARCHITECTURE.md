@@ -118,14 +118,18 @@ Files in `$CLUSTERHUD_HOME/prefs/`, one per key; content is the value, an absent
 | `order_<cluster\|hud>_<guidance\|side\|map>` | app ids separated by spaces | user order for that area |
 | `off_<app>` | any | that app is never shown |
 | `off_cluster`, `off_hud` | any | the display is left to BMW |
-| `urgent_off_<app>` | any | the app's urgency is ignored |
+| `urgent_off_<app>` | any | the app's urgency is ignored (its near turn still counts) |
+| `near_off_<app>` | any | the app's near turn no longer counts as `HIGH` (rule 6); with it an extended bitmap can cover that app's guidance |
 | `standalone` | any | the service owns nothing |
 | `keep` | any | service stays up with no session |
-| `most_tx` | `0`, `1` or `4` | forces the MOST transmission type (tests) |
-
-There are no switches for looks (fill, blink, colours): those belong to each app's own settings. The MOST back end's own keys are about the unit only: `hud_hide`, `hud_text_handles`, `hud_text_enc`, `hud_comma`, `hud_points`.
 | `family` | a family name | skips detection |
 | `log` | `0`–`2` | log level, to `/dev/shmem/clusterhud.log` |
+| `most_tx` | `0`, `1` or `4` | forces the MOST transmission type (read when the service starts) |
+| `bmp_seg` | `16`–`32000` | C05 bytes a call on type 1 (default 2002; the F54 takes one call of 20 KB whole) |
+| `bmp_colours` | `2`–`255`, `1` | colours of a bitmap after the cut (default the profile's); `1` = no cut, all 32768 of ARGB1555 |
+| `hud_sel_poll` | any | asks HUDSelection (C01) every 2 s; over DSI the service never sees the status the cluster sends the HMI |
+
+There are no switches for looks (fill, blink, colours): those belong to each app's own settings. The MOST back end's own keys are about the unit only: `hud_hide`, `hud_text_handles`, `hud_text_enc`, `hud_comma`, `hud_points`, and the bitmap and polling keys above. All MOST keys are read when the service starts.
 
 ## Service core loop
 

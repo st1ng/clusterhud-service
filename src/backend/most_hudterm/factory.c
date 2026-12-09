@@ -124,11 +124,25 @@ static int compute(struct most_ctx *c, struct most_term *t)
   return f;
 }
 
+/* HUDSelection asked by the service itself, every 2 s, with the switch hud_sel_poll: over DSI the service is a client of its own
+ * and never sees the status the cluster sends the HMI (F54, 2026-12-09: no HUDSelection line all session). The answer (Status, or
+ * an Error when the unit has no such property) comes to us and goes through term.c as before. Off by default: on the F54 it stayed
+ * 7c78 while BMW's navigation drew, so it is no sign of that; kept for watching warnings. */
+static void sel_poll(struct most_ctx *c, struct most_term *t)
+{
+  uint32_t now = most_now(c);
+  if (!c->sel_poll || !t->host || !c->link || !c->link->send) return;
+  if (t->sel_poll_ms && chs_since(now, t->sel_poll_ms) < 2000) return;
+  t->sel_poll_ms = now | 1u;
+  c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, F_HUDSEL, 0x1 /* Get */, 0, 0, 0);
+}
+
 void factory_step(struct most_ctx *c)
 {
   unsigned i;
   for (i = 0; i < 2; i++) {
     struct most_term *t = &c->term[i];
+    sel_poll(c, t);
     uint8_t f = (uint8_t)compute(c, t);
     if (f != t->factory_last) {
       t->factory_last = f;

@@ -818,6 +818,28 @@ static void t_factory(void)
   close_be();
 }
 
+/* hud_sel_poll: HUDSelection asked every 2 s (C01, op Get, no data); without the switch never (F54 car 2026-12-09) */
+static void t_sel_poll(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  int k;
+  for (k = 0; k < 2; k++) {
+    wipe();
+    set_pref("family", "mini-f5x-hud");
+    set_pref("most_tx", "0");
+    if (k) set_pref("hud_sel_poll", "1");
+    cluster(0x0101, 0);
+    CHECK(open_be() == 0);
+    run(100);
+    show(CHS_DISPLAY_HUD, &g);
+    run(1000);
+    clear_log();
+    run(6100);
+    CHECK(k ? count(" c01:") >= 3 && count(" c01:") <= 4 : count(" c01:") == 0);
+    close_be();
+  }
+}
+
 /* factory silence: a drawing that comes while BMW's output holds the display goes out by itself once it ended; forget + the same
  * drawing again (what the core does after factory output) draws it whole */
 static void t_factory_redraw(void)
@@ -1584,6 +1606,7 @@ int main(void)
   T(t_text);
   T(t_factory);
   T(t_factory_redraw);
+  T(t_sel_poll);
   T(t_bitmap);
   T(t_tones);
   T(t_limits);
