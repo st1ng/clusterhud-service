@@ -908,7 +908,18 @@ static void t_factory(void)
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
   CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
-  /* one stray call while our picture is up: covered until 4 s of quiet */
+  /* BMW shows the same frame from the shared node address after our echo. */
+  const uint8_t frame_on[] = { 0, 1, 1 };
+  CHECK(count("204:000101") == 1);
+  g_chg = 0;
+  fake_inject(0x2000, 0x0101, 0x82, 0, F_SETVIS, MOST_OP_START_RA, frame_on, sizeof frame_on);
+  run(50);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1 && (g_chg & CHS_CHG_FACTORY));
+  run(3000);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(1100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  /* one stray call of another device while our picture is up: covered until 4 s of quiet */
   g_chg = 0;
   fake_inject(0x0103, 0x0101, 0x82, 0, F_SETTEXT, MOST_OP_START_RA, d, 4);
   run(50);
