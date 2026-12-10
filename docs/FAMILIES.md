@@ -23,6 +23,9 @@ Reference documents for the detail behind these tables:
 | FBlock | 0x82 HUDTerminal, instance 0x00 and (some cars) 0x02 | car |
 | Default transmission type | 4 (batch function 0x300 over MOST High) | emu, ref |
 | Fallback | type 1 (one MOST High message a call) on probation, then type 0 (control channel, wait for the answer before the next call) | car |
+| Types 2 and 3 | the head unit's DSI library counts 1, 2 and 3 as MOST High ("async": `DSYSMOSTTypes::isAsyncMsg`) and 0 and 4 as control (`isCtrlMsg`); its own `setUseAsynchChannel(true)` sets 1. In `most` (006) 1, 2 and 3 take one and the same path: a queue per MHP connection keyed on destination, FBlock, instance, function and OpType, the type passed on unchanged to the MOST chip (J5); above 4 is discarded. Any difference between them is the J5's. Not used by default; `most_tx` 2 / 3 forces one for a car test against 1. Type 3 may suit C05 segments of up to 4000 bytes | fw; 3: ? |
+| Type 4 answers | may come seconds late: the head unit's MOST chip decides when a packetizer batch goes out; allow up to 10 s before calling a batch unanswered | fw, ? |
+| Small bitmaps | a C05 whose whole message (10-byte header + data) fits 45 bytes can go on the control channel even when bitmaps otherwise go over MOST High | ? |
 | Points per polygon | 40 in a batch; on the control channel 96 as nbtevo-carplay-advanced 1.5.2 sends them (99 accepted by the function itself), except mini-digital: 10 | car, emu |
 | Batch size | about 1000 bytes | emu |
 | Control-channel Set size | 50 bytes | emu |
@@ -124,6 +127,8 @@ Reference documents for the detail behind these tables:
 | Slot buffer | 135,540 bytes; a second C05 replaces the first | emu |
 | Batch | 0x300 refuses C05: bitmaps go as type 1 | emu |
 | Distance bar | 0x227 `[instance][i32 0..255][02]`; drawings carry 0..254 (255 = hide the bar); shown on the cluster and the HUD | ref |
+| Distance bar set-up | BMW navigation sets bar 0x35 (Bargraph_11_1) up with PotentiometerSetRange 0x229 (unit 1, 0..255, exponent 2) and PotentiometerSetType (align 3, visible 1) at HUD start; the Bargraph_13_1 set takes unit 0. A bar of our own needs the same before 0x227 | ? |
+| IsVisible 0x205 | not answered: do not use it to probe handles here | ? |
 | Micro map | 412x329, polygons only, up to 3000 | emu |
 
 ## bmw-l6bo — F01/F10-era and Rolls-Royce variants of the 6WB cluster

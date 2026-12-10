@@ -55,6 +55,9 @@ enum {
 #define MOST_REC_MAX 400       /* one record's data at most (packetizer, emu) */
 #define MOST_CTRL_SET_MAX 50   /* FAMILIES "Control-channel Set size 50 bytes" */
 #define MOST_TX_TERM 0xFF      /* a call that goes with the terminal's type */
+/* Types 1..3 are the head unit's "async" types (libimp_sys_most_base DSYSMOSTTypes::isAsyncMsg; isCtrlMsg = 0 and 4): all three go
+ * to MOST High. 1 is what CHBFunctionBase::setUseAsynchChannel(true) sets; 2 and 3 only by the switch most_tx (car test, untried). */
+#define MOST_TX_HIGH(x) ((x) >= 1 && (x) <= 3)
 
 /* ---- the link: DSI on the unit, UDP to HMIEmu on the computer, scripted in tests ---------------------------------------- */
 
@@ -72,7 +75,7 @@ struct most_link {
   const char *name;
   int (*open)(struct most_link *l, const struct chs_env *env);
   void (*close)(struct most_link *l);
-  /* one call; tx = DSI transmission type (0 control channel, 1 MOST High single, 4 packetizer) */
+  /* one call; tx = DSI transmission type (0 control channel, 1..3 MOST High single, 4 packetizer) */
   int (*send)(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const uint8_t *d,
               uint32_t n, uint8_t tx);
   /* records of one picture, already framed (see above), for one type 4 block */

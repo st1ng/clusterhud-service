@@ -768,7 +768,7 @@ static uint16_t surface_of(struct most_term *t, const struct chs_profile_bitmap 
  *  - type 4 and CHS_QUIRK_BATCH_NO_C05 (the 6WB refuses C05 in a batch with ErrorAck (handle, 03)) or bmp.most_tx 1: type 1, single
  *    MOST High messages of max_segment_bytes (2002 data + the 10-byte header: one block of 2 frames, HMIEmu mini-f5x-hud 8.7);
  *  - type 4 otherwise: in the batch, 390 data bytes (one record of at most 400);
- *  - type 1 forced: as the first;
+ *  - type 1, 2 or 3 forced: as the first, with that type;
  *  - the control channel: max_segment_ctrl_bytes (6WB 200), else max_segment_bytes when the profile's figure is for it (bmp.most_tx 0:
  *    the MINI's 438, car), else 200 for a family whose profile gives none (generic-most). */
 uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx)
@@ -777,8 +777,8 @@ uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs
   /* the profile's figure only when it is for type 1 (bmp.most_tx 1): the MINI's 438 is the control channel's, and with it type 1
    * sent 17 calls of 438 bytes, ~104 ms each, as on type 0 (F54, 2026-12-09) */
   uint32_t big = b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes : 2002;
-  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1)) || ttx == 1) {
-    *tx = 1;
+  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1)) || MOST_TX_HIGH(ttx)) {
+    *tx = ttx == 4 ? 1 : ttx;
     return c->pref_seg ? c->pref_seg : big;
   }
   *tx = MOST_TX_TERM;

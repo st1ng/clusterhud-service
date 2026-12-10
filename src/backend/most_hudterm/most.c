@@ -7,7 +7,8 @@
  * (looks - fill, blink, colours, outlines - are the apps' settings). Read at open (env.pref); the first two are docs/ARCHITECTURE.md's,
  * the hud_* ones carried over from nbtevo-carplay-advanced 1.5.2 with the same names and values:
  *   family            the family by name (a profile of src/profile), no detection
- *   most_tx           0, 1 or 4: that transmission type always, no probation and no fallback
+ *   most_tx           0..4: that transmission type always, no probation and no fallback (2 and 3: the other MOST High types of
+ *                     the head unit's DSI, sent like 1 but with their own number; for car tests)
  *   hud_comma         set: a comma in the distance stays a comma (else a point)
  *   hud_points        "<n>", 3..98: at most n points per polygon instead of the profile's figure (test switch; reported in area_info)
  *   hud_hide          "<handle> ...": up to 8 handles hidden with every picture (an F30 6WB's own bar 0x15 0x16)
@@ -284,7 +285,7 @@ static void read_prefs(struct most_ctx *c)
   uint32_t v[2];
   int i;
   c->pref_tx = -1;
-  if (!most_pref_word(c, "most_tx", w, sizeof w) && (w[0] == '0' || w[0] == '1' || w[0] == '4') && !w[1]) {
+  if (!most_pref_word(c, "most_tx", w, sizeof w) && w[0] >= '0' && w[0] <= '4' && !w[1]) {
     c->pref_tx = (int8_t)(w[0] - '0');
     most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
   }
@@ -552,7 +553,7 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
     uint32_t calls, ms;
     est = (uint32_t)out->nominal.w * out->nominal.h * (b->c05_format == 0x81 ? 4u : 2u) / 4u;
     calls = seg ? chs_udiv(est + seg - 1, seg) + 4 : 0;
-    ms = tx == 1 ? calls * 40 : term_tx(c, t) == 4 ? calls * 50 : calls * 110;
+    ms = MOST_TX_HIGH(tx) ? calls * 40 : term_tx(c, t) == 4 ? calls * 50 : calls * 110;
     out->calls_per_picture = (uint16_t)(calls > 65535 ? 65535 : calls);
     out->ms_per_picture = (uint16_t)(ms > 65535 ? 65535 : ms);
   }

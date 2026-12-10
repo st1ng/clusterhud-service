@@ -124,7 +124,7 @@ Files in `$CLUSTERHUD_HOME/prefs/`, one per key; content is the value, an absent
 | `keep` | any | service stays up with no session |
 | `family` | a family name | skips detection |
 | `log` | `0`–`2` | log level, to `/dev/shmem/clusterhud.log` |
-| `most_tx` | `0`, `1` or `4` | forces the MOST transmission type (read when the service starts) |
+| `most_tx` | `0`–`4` | forces the MOST transmission type (read when the service starts); `2` and `3` are the head unit's other MOST High types, sent like `1` (single calls, bitmaps in MOST High segments) but with their own number: for car tests, untried |
 | `bmp_seg` | `16`–`32000` | C05 bytes a call on type 1 (default 2002; the F54 takes one call of 20 KB whole) |
 | `bmp_colours` | `2`–`255`, `1` | colours of a bitmap after the cut (default the profile's); `1` = no cut, all 32768 of ARGB1555 |
 | `hud_sel_poll` | any | asks HUDSelection (C01) every 2 s; over DSI the service never sees the status the cluster sends the HMI |

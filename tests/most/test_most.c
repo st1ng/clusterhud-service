@@ -582,6 +582,27 @@ static void t_fallback(void)
   run(1000);
   CHECK(count("00 t1 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0);
   close_be();
+  /* switch most_tx 3: the other MOST High types go as single calls with their own number, nothing on 0, 1 or 4 */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "3");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_HUD, &g);
+  run(1000);
+  CHECK(count("00 t3 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0 && count(" t1 ") == 0 && count(" t4 ") == 0);
+  CHECK(bcount("transmission type 3 (switch most_tx)") == 1);
+  close_be();
+  /* most_tx 5 is no type: ignored */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "5");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_HUD, &g);
+  run(1000);
+  CHECK(count(" t5 ") == 0 && bcount("switch most_tx") == 0);
+  close_be();
 }
 
 static void t_pacing(void)
