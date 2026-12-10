@@ -550,7 +550,8 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(2000);
-  CHECK(count("00 batch") == 1 && count("00 t1 21d:") == 1 && count(" t0 ") == 0);
+  /* most_mix (default): once type 1 is decided the small calls go on type 0, the frame switch among them */
+  CHECK(count("00 batch") == 1 && count("00 t1 ") >= 1 && count("00 t0 21d:") == 1 && count("00 t1 21d:") == 0);
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '1');
   close_be();
   cluster(0x0101, 0);
@@ -558,19 +559,19 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
-  CHECK(count("batch") == 0 && count("00 t1 21d:") == 1); /* remembered */
+  CHECK(count("batch") == 0 && count("00 t0 21d:") == 1 && count(" t4 ") == 0); /* remembered: type 1, mixed at once */
   close_be();
-  /* most_mix 1: once type 1 is decided the small calls go on type 0, the frame switch among them */
+  /* most_mix 0: type 1 decided, every call on it */
   wipe();
   set_pref("family", "mini-f5x-hud");
-  set_pref("most_mix", "1");
+  set_pref("most_mix", "0");
   cluster(0x0101, 0);
   fake_size(F, 5, 120, 72);
   F->refuse_batch = 1;
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(2000);
-  CHECK(count("00 batch") == 1 && count("00 t1 ") >= 1 && count("00 t0 21d:") == 1 && count("00 t1 21d:") == 0);
+  CHECK(count("00 batch") == 1 && count("00 t1 21d:") == 1 && count(" t0 ") == 0);
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '1');
   close_be();
   /* 4 -> 1 -> 0: a type 1 call refused with an error */
@@ -585,43 +586,43 @@ static void t_fallback(void)
   run(500);
   CHECK(count("00 t1 c04:") >= 1 && get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
   close_be();
-  /* switch most_tx 1 (most_mix off, the default): every call a single MOST High call */
+  /* switch most_tx 1 with most_mix 0: every call a single MOST High call */
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "1");
+  set_pref("most_mix", "0");
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
   CHECK(count("00 t1 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0);
-  CHECK(bcount("switch most_mix") == 0);
+  CHECK(bcount("every call with the MOST High type (switch most_mix 0)") == 1);
   close_be();
-  /* switch most_tx 1 and most_mix 1: the drawing's small calls on type 0, none on type 1 or 4 */
+  /* switch most_tx 1, most_mix on (the default): the drawing's small calls on type 0, none on type 1 or 4 */
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "1");
-  set_pref("most_mix", "1");
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
   CHECK(count("00 t0 21d:") == 1 && count("00 t1 21d:") == 0 && count("batch") == 0 && count(" t4 ") == 0);
-  CHECK(bcount("small calls on type 0, bitmaps on MOST High (switch most_mix 1)") == 1);
+  CHECK(bcount("switch most_mix") == 0);
   close_be();
   /* a family that refuses type 0 (mini-digital, CHS_QUIRK_NO_TX0): no mix, the small calls stay on type 1 */
   wipe();
   set_pref("family", "mini-digital");
   set_pref("most_tx", "1");
-  set_pref("most_mix", "1");
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   run(1000);
   CHECK(count(" t0 ") == 0 && count("00 t1 ") >= 1);
   close_be();
-  /* switch most_tx 3: the other MOST High types go as single calls with their own number, nothing on 0, 1 or 4 */
+  /* switch most_tx 3 with most_mix 0: the other MOST High types go as single calls with their own number, nothing on 0, 1 or 4 */
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "3");
+  set_pref("most_mix", "0");
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
@@ -1665,7 +1666,7 @@ static void t_profile_data(void)
   }
 }
 
-/* switch most_tx 1 with most_mix 1: the bitmap's segments go MOST High, its framing calls on the control channel */
+/* switch most_tx 1, most_mix on (the default): the bitmap's segments go MOST High, its framing calls on the control channel */
 static void t_bitmap_mix(void)
 {
   struct chs_picture p;
@@ -1675,7 +1676,6 @@ static void t_bitmap_mix(void)
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "1");
-  set_pref("most_mix", "1");
   cluster(0x0101, 0);
   fake_size(F, 0x13, 250, 116);
   CHECK(open_be() == 0);

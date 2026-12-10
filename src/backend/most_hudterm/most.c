@@ -289,11 +289,11 @@ static void read_prefs(struct most_ctx *c)
     c->pref_tx = (int8_t)(w[0] - '0');
     most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
   }
-  /* most_mix 1: on MOST High only the bitmap goes MOST High, the small calls on the control channel, as the BMW navigation and
-   * Wayglass send them. A car test (2026-12-10: arrows seconds late with everything on type 1; but on 2026-12-09 parked, type 1
-   * redrew the guidance in 480 ms against type 0's 1200 ms): off by default until the car decides */
-  c->tx_mix = (uint8_t)(most_pref_word(c, "most_mix", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
-  if (c->tx_mix) most_log(c, 1, "most: small calls on type 0, bitmaps on MOST High (switch most_mix 1)");
+  /* most_mix (on by default): on MOST High only the bitmap goes MOST High, the small calls on the control channel, as the BMW
+   * navigation and Wayglass send them (2026-12-10: arrows seconds late with everything on type 1 while driving); most_mix 0:
+   * every call with the MOST High type (2026-12-09 parked, type 1 redrew the guidance in 480 ms against type 0's 1200 ms) */
+  c->tx_mix = (uint8_t)!(most_pref_word(c, "most_mix", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
+  if (!c->tx_mix) most_log(c, 1, "most: every call with the MOST High type (switch most_mix 0)");
   c->sel_poll = (uint8_t)(most_pref_word(c, "hud_sel_poll", w, sizeof w) == 0);
   c->pref_col = 0;
   if (most_pref_num(c, "bmp_colours", v, 1) == 1 && v[0] >= 1 && v[0] <= 255) { /* 1: no cut, all 32768 colours of RGB555 */
