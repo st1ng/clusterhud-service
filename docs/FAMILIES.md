@@ -182,4 +182,6 @@ Reference documents for the detail behind these tables:
 ## Generic profiles
 
 - `generic-most`: used when HUDTerminal answers but no family matches. Handles as learnt, GUIDANCE box fitted from the measured picture size, type 4 with fallback, no bitmaps until a C04 answer gives a size.
-- `generic-someip`: 0xB006 reachable, family unknown. Guidance only.
+- `generic-someip`: 0xB006 reachable, family unknown. Guidance only. Left as soon as the family is measured: double answers name
+  supra-mid; the size the display sink asks for (B009 event 8001) names the one family with that sink (g30-high 620 x 313 on the
+  cluster or 277 x 160 on the HUD, supra-mid 460 x 237; a G30 with a HUD asked for 277 x 160, car). A `family` pref decides instead.
