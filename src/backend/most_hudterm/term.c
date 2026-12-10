@@ -185,6 +185,19 @@ void term_load_state(struct most_ctx *c, struct most_term *t)
     if (hide[i] && hide[i] < 0x10000) t->hide[t->n_hide++] = (uint16_t)hide[i];
 }
 
+/* The type one call goes with (switch most_mix 1, off by default): while the terminal is on a MOST High type, only the segments of a
+ * bitmap (CALL_BMP) take it; the small calls (polygons, texts, frame switches, the bar) go on the control channel, call by call, as
+ * the BMW navigation and Wayglass send them (MOST High only for ImageAddBitmap). Car 2026-12-10, F54 with most_tx 1: the arrow came
+ * seconds late. Not for a family that refuses type 0 (CHS_QUIRK_NO_TX0), and not while type 1 is on probation (the first call
+ * answered on it decides it, then the mix starts); with the switch most_tx it mixes at once. */
+uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags)
+{
+  if (!MOST_TX_HIGH(tx) || !c->tx_mix || (flags & CALL_BMP)) return tx;
+  if (c->pref_tx < 0 && t->tx_state != TXS_OK) return tx;
+  if (c->prof && (c->prof->quirks & CHS_QUIRK_NO_TX0)) return tx;
+  return 0;
+}
+
 uint8_t term_tx(const struct most_ctx *c, const struct most_term *t)
 {
   if (c->pref_tx >= 0) return (uint8_t)c->pref_tx;
@@ -488,7 +501,7 @@ void term_pump(struct most_ctx *c, struct most_term *t)
     }
     {
       struct most_call *k = q_at(t, 0);
-      uint8_t tx = k->tx == MOST_TX_TERM ? term_tx(c, t) : k->tx;
+      uint8_t tx = k->tx == MOST_TX_TERM ? term_call_tx(c, t, term_tx(c, t), k->flags) : k->tx;
       if (tx == 4 && k->tx == MOST_TX_TERM && !(k->flags & CALL_SINGLE) && k->n + k->ext_n <= MOST_REC_MAX) {
         send_batch(c, t);
         return; /* one batch at a time, its answers pace the next */

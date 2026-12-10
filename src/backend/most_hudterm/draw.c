@@ -691,7 +691,8 @@ int draw_busy(struct most_ctx *c, struct most_term *t, uint8_t area)
  * (MINI: about 100 ms a call, car), 110 ms without a figure (the MINI's bitmap: about 2 s for 18 calls). */
 uint16_t draw_refresh_ms(struct most_ctx *c, struct most_term *t, uint8_t area)
 {
-  return chs_profile_refresh_ms(most_pd(c, t), area, term_tx(c, t), t->pace_ms); /* shared with the null back end */
+  /* a drawing of calls goes with the type of its calls (most_mix: type 0 while the terminal is on MOST High) */
+  return chs_profile_refresh_ms(most_pd(c, t), area, term_call_tx(c, t, term_tx(c, t), 0), t->pace_ms); /* shared with the null back end */
 }
 
 /* every tick: redraws the terminal owes (a type change, learnt handles, a refused coding, factory output over, day / night), and the

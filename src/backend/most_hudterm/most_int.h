@@ -259,6 +259,7 @@ struct most_ctx {
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
+  uint8_t tx_mix;                   /* switch most_mix 1 (off by default): on MOST High only the bitmap goes MOST High, the rest type 0 */
   uint8_t direct_foreign;           /* our link delivered another client's drawing call: forwarded messages (SEEN) are not used */
   uint8_t seen_any;                 /* a forwarded message came (logged once) */
 };
@@ -299,6 +300,7 @@ int term_idle(const struct most_term *t);
 void term_on_rx(struct most_ctx *c, const struct most_rx *rx);
 void term_on_seen(struct most_ctx *c, const struct most_rx *rx); /* CHS_M_SEEN: what another process saw (factory signs) */
 uint8_t term_tx(const struct most_ctx *c, const struct most_term *t); /* type the next picture goes with */
+uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags); /* most_mix applied */
 void term_load_state(struct most_ctx *c, struct most_term *t);
 void term_take_learnt(struct most_ctx *c, struct most_term *t);
 void term_use_map(struct most_ctx *c, struct most_term *t, const struct most_map *m, uint8_t how, const char *why);
