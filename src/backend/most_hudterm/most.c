@@ -304,10 +304,21 @@ static void read_prefs(struct most_ctx *c)
    * answer as before */
   c->pref_b2b = (uint8_t)!(most_pref_word(c, "bmp_b2b", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
   if (!c->pref_b2b) most_log(c, 1, "most: a bitmap's clear answered before its picture (switch bmp_b2b 0)");
+  /* tester switch: a C05 replaces the slot's whole picture (HMIEmu 2026-12-11: MINI digital, 6WA, 6WB, 200 in a row without a
+   * clear), so after the first picture the RemoveAll is left out: one call per picture instead of two */
+  c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->pref_noclear) most_log(c, 1, "most: no clear before a bitmap once its slot shows one (switch bmp_noclear)");
   c->pref_seg = 0;
-  if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= 32000) {
+  if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= MOST_SEG_HIGH_MAX) {
     c->pref_seg = (uint16_t)v[0];
     most_log(c, 1, "most: bitmap segments of %u bytes on type 1 (switch bmp_seg)", (unsigned)c->pref_seg);
+  }
+  /* call_wait (tester option "Wait time"): the next single call goes when the answer comes or after this many ms, whichever is first
+   * (default: the profile's pace_ms, 300 ms if none); the F54 answers a C05 in about 100 ms (2026-12-11) */
+  c->pref_wait = 0;
+  if (most_pref_num(c, "call_wait", v, 1) == 1 && v[0] >= 1 && v[0] <= 1000) {
+    c->pref_wait = (uint16_t)v[0];
+    most_log(c, 1, "most: single calls %u ms apart at most, answered or not (switch call_wait)", (unsigned)c->pref_wait);
   }
   /* hud_fill, hud_blink, hud_colour, hud_outline, hud_convex and hud_box of 1.5.2 are about looks: the apps' settings now */
   c->comma = (uint8_t)(most_pref_word(c, "hud_comma", w, sizeof w) == 0);
@@ -420,6 +431,19 @@ static void most_tick(void *ctx)
       term_pump(c, &c->term[i]);
     }
     if (!n) break;
+  }
+  /* call_wait below the core's tick: the waits run here, at most 40 ms a tick, so 10 or 20 ms really are 10 or 20 ms */
+  if (c->pref_wait && c->pref_wait < 50) {
+    uint32_t t0 = most_now(c);
+    for (round = 0; round < 16; round++) {
+      int left = -1, l;
+      for (i = 0; i < 2; i++)
+        if ((l = term_wait_left(c, &c->term[i])) >= 0 && (left < 0 || l < left)) left = l;
+      if (left < 0 || chs_since(most_now(c), t0) + left > 40) break;
+      if (left > 0) usleep((unsigned)left * 1000u);
+      while (c->link->poll(c->link, &rx)) term_on_rx(c, &rx);
+      for (i = 0; i < 2; i++) term_pump(c, &c->term[i]);
+    }
   }
   if (c->pending_chg && c->env.changed) {
     uint32_t w = c->pending_chg;

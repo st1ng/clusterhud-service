@@ -54,6 +54,7 @@ enum {
 #define MOST_BATCH_MAX 1000    /* FAMILIES "Batch size about 1000 bytes" */
 #define MOST_REC_MAX 400       /* one record's data at most (packetizer, emu) */
 #define MOST_CTRL_SET_MAX 50   /* FAMILIES "Control-channel Set size 50 bytes" */
+#define MOST_SEG_HIGH_MAX 57344 /* picture bytes in one type-1 C05 call: one MOST High block of up to 61 frames of 1006 (HMIEmu 2026-12-11) */
 #define MOST_TX_TERM 0xFF      /* a call that goes with the terminal's type */
 /* Types 1..3 are the head unit's "async" types (libimp_sys_most_base DSYSMOSTTypes::isAsyncMsg; isCtrlMsg = 0 and 4): all three go
  * to MOST High. 1 is what CHBFunctionBase::setUseAsynchChannel(true) sets; 2 and 3 only by the switch most_tx (car test, untried). */
@@ -255,11 +256,14 @@ struct most_ctx {
   uint32_t scratch_n;
   struct chs_drawing drawing;      /* a drawing fitted to the unit, while it is sent */
   struct chs_drawing kept[2];       /* per terminal: the app's GUIDANCE drawing */
-  uint8_t tmp[32200];               /* one call assembled for the link (switch bmp_seg: up to 32000 + header) */
+  uint8_t tmp[MOST_SEG_HIGH_MAX + 200]; /* one call assembled for the link (a type-1 C05 of up to 56 KB + header) */
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
+  uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
+  uint16_t pref_wait;               /* switch call_wait: a single call waits for its answer at most this many ms (1..1000), a test of
+                                     * the real unit; 0 = the display's pace_ms (300 if none) */
   uint8_t tx_mix;                   /* switch most_mix (on by default; 0 = off): on MOST High only the bitmap goes MOST High, the rest type 0 */
   uint8_t direct_foreign;           /* our link delivered another client's drawing call: forwarded messages (SEEN) are not used */
   uint8_t seen_any;                 /* a forwarded message came (logged once) */
@@ -297,6 +301,8 @@ int term_call_ext(struct most_ctx *c, struct most_term *t, uint16_t fkt, const u
 void term_end_group(struct most_term *t);
 void term_drop_queue(struct most_term *t);
 void term_pump(struct most_ctx *c, struct most_term *t);
+/* ms until term_pump may send the next single call (call_wait), -1 when nothing waits on the time */
+int term_wait_left(struct most_ctx *c, struct most_term *t);
 int term_idle(const struct most_term *t);
 void term_on_rx(struct most_ctx *c, const struct most_rx *rx);
 void term_on_seen(struct most_ctx *c, const struct most_rx *rx); /* CHS_M_SEEN: what another process saw (factory signs) */

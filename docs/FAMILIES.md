@@ -89,6 +89,7 @@ Reference documents for the detail behind these tables:
 | Bitmap surface | junction view 0x13 of frame 3 (TopFrame3 0x10): shows after SetVisibility 0x10 and 0x13 and SwitchVisibility hide 0x14 show 0x13 (nbtevo-carplay-advanced docs/in-car-runbook.md 1b, 2026-11-30) | emu |
 | Bitmap box | x / y ignored: a fixed origin about (9, 335) of the 368x480 display; width a multiple of 4; largest fully visible about 359x145, used as 356x144; opaque (no colour key) | emu |
 | Bitmap cap | 60000 bytes compressed (segments past it are dropped) | emu |
+| Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block; the cluster grants up to 61 frames of 1006 bytes a block for C05 (60 KB), so a whole full-colour picture goes as one call. Emulation 2026-12-11 (fixed MediaLB model and MOST High stand-in): 4 to 56 KB in one call each drew whole; 60 KB (62 frames) needs a second block and did not draw. Car unmeasured (plugin's Size probe). Type 4 is the default, type 1 the fallback (switch most_tx) | emu |
 | Colours after conversion | 8, as the MINI F54 HUD | choice |
 | Colours | one map for all (5 = green) | emu |
 | Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 5, context 5, effect 5 | fw |

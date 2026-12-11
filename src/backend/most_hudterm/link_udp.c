@@ -30,7 +30,7 @@ struct udp_priv {
   struct sockaddr_in to;
   uint8_t master, asked;
   uint32_t next_cfg;
-  uint8_t buf[2100], out[2100];
+  uint8_t buf[MOST_SEG_HIGH_MAX + 100], out[MOST_SEG_HIGH_MAX + 100];
 };
 static struct udp_priv g_udp;
 static const struct chs_env *g_env;

@@ -59,6 +59,7 @@ const struct chs_profile chs_profile_mini_digital = {
             .surface = 0x13,                   /* Bitmap surface: junction view 0x13 */
             .nominal = { 0, 0, 356, 144 },     /* Bitmap box: 356x144 from the fixed origin (x, y ignored) */
             .max_picture_bytes = 60000,        /* Bitmap cap: 60000 bytes compressed */
+            .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block of up to 61 frames (emulator; car unmeasured) */
           },
         },
       },

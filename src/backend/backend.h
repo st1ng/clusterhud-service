@@ -23,6 +23,7 @@ struct chs_profile_bitmap {
   struct chs_box extended;
   uint32_t max_segment_bytes, max_picture_bytes;
   uint32_t max_segment_ctrl_bytes; /* per call when bitmaps fall back to the control channel, 0 = same */
+  uint32_t max_segment_high_bytes; /* per C05 call on MOST High (types 1..3), 0 = 2002, at most MOST_SEG_HIGH_MAX (57344) */
   uint16_t video_w, video_h;
   uint8_t  video, video_codecs, video_decode, reserved3;
 };

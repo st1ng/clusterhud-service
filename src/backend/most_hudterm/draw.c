@@ -777,7 +777,9 @@ uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs
   uint8_t ttx = term_tx(c, t);
   /* the profile's figure only when it is for type 1 (bmp.most_tx 1): the MINI's 438 is the control channel's, and with it type 1
    * sent 17 calls of 438 bytes, ~104 ms each, as on type 0 (F54, 2026-12-09) */
-  uint32_t big = b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes : 2002;
+  uint32_t big = b->max_segment_high_bytes && b->max_segment_high_bytes <= MOST_SEG_HIGH_MAX ? b->max_segment_high_bytes
+                 : b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes
+                                                                                         : 2002;
   if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1)) || MOST_TX_HIGH(ttx)) {
     *tx = ttx == 4 ? 1 : ttx;
     return c->pref_seg ? c->pref_seg : big;
@@ -860,10 +862,14 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   t->bs.seg = seg;
   t->bs.buf = out;
   t->bs.start_ms = most_now(c);
-  t->bs.calls = 1;
   t->bs.active = 1;
-  be16(d, t->bs.surf);
-  term_call(c, t, F_REMOVEALL, d, 2, MOST_TX_TERM, 0);
+  if (c->pref_noclear && t->bmp_shown[area]) {
+    t->bs.calls = 0;  /* bmp_noclear: the C05 replaces the slot's picture by itself */
+  } else {
+    t->bs.calls = 1;
+    be16(d, t->bs.surf);
+    term_call(c, t, F_REMOVEALL, d, 2, MOST_TX_TERM, 0);
+  }
   t->bmp_shown[area] = 1;
   t->dirty = 1;
   draw_bitmap_feed(c, t);

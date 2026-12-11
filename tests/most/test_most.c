@@ -661,6 +661,24 @@ static void t_pacing(void)
   n2 = count("00 t0");
   CHECK(n1 == 1 && n2 == 2); /* one call per pace_ms (100) without answers */
   close_be();
+  /* call_wait 60: the next call 60 ms after the last, answered or not */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  set_pref("call_wait", "60");
+  cluster(0x0101, 0);
+  F->mode[0] = FK_SILENT;
+  CHECK(open_be() == 0);
+  CHECK(bcount("switch call_wait") == 1);
+  run(2500);
+  clear_log();
+  show(CHS_DISPLAY_HUD, &g);
+  run(50);
+  n1 = count("00 t0");
+  run(30);
+  n2 = count("00 t0");
+  CHECK(n1 == 1 && n2 == 2);
+  close_be();
   /* answered: the next call at once; busy 0x40: the same call again 10 ms later */
   wipe();
   set_pref("family", "mini-f5x-hud");
@@ -1276,6 +1294,32 @@ static void t_bitmap(void)
   CHECK(count("204:001001") == 1 && count("204:001301") == 1 && count("20e:00140013") == 1); /* frame 3 + 0x13 shown, swapped in */
   p.w = 360;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH && lim.limit == 356);
+  close_be();
+  /* ... and with the switch most_tx 1 (MOST High single): C05 calls of one block (56 KB of picture) at most, type 1 */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("most_tx", "1");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  clear_log();
+  p.w = 356;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(8000);
+  dump("minidig_map_t1");
+  CHECK(count(" t1 c05:0013000000008301") == 1 && count(" b c05:") == 0);
+  CHECK(count(" t1 c05:0013000000008301") == count(" t1 c05:")); /* the whole picture in one call (56 KB a call) */
+  {
+    const char *l = LOG;
+    unsigned longest = 0;
+    while ((l = strstr(l, " t1 c05:")) != 0) {
+      const char *e = strchr(l, '\n');
+      unsigned n = (unsigned)((e ? e : l + strlen(l)) - (l + 8)) / 2;
+      if (n > longest) longest = n;
+      l += 8;
+    }
+    CHECK(longest > 0 && longest <= 10 + 57344);
+  }
   close_be();
   /* 6WB HUD: type 1, 2002-byte segments, both planes' SetVisibility */
   wipe();

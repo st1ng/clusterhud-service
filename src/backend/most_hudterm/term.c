@@ -418,17 +418,27 @@ static void pop(struct most_term *t)
   t->qn--;
 }
 
+int term_wait_left(struct most_ctx *c, struct most_term *t)
+{
+  const struct most_inflight *f = &t->inf;
+  int32_t e;
+  if (!c->pref_wait || !t->host || f->kind != INF_SINGLE || f->answered || t->qn < 2) return -1;
+  if (f->tx == 1 && t->tx_state == TXS_PROBE && c->pref_tx < 0) return -1; /* type 1 on probation waits for its answer */
+  e = chs_since(most_now(c), f->sent_ms);
+  return e >= (int32_t)c->pref_wait ? 0 : (int)(c->pref_wait - e);
+}
+
 /* Sends what the pacing allows now. Never waits. */
 void term_pump(struct most_ctx *c, struct most_term *t)
 {
   unsigned budget = 64;
   uint32_t now = most_now(c);
-  uint16_t pace = t->pace_ms ? t->pace_ms : 300;
+  uint16_t pace = c->pref_wait ? c->pref_wait : t->pace_ms ? t->pace_ms : 300;
   if (!t->host || !c->link->registered) return;
   while (budget--) {
     struct most_inflight *f = &t->inf;
     if (f->kind == INF_SINGLE) {
-      if (f->answered && f->busy && f->retries < 5) {
+      if (f->answered && f->busy && f->retries < 5 && !c->pref_wait) { /* call_wait: an answer may be the previous call's */
         /* 0x40 busy: the same call again, up to 5 times 10 ms apart (altscreen-showui "#pace ack") */
         if (chs_since(now, f->ans_ms) < 10) return;
         f->retries++;
