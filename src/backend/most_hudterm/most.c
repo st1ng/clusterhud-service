@@ -300,6 +300,10 @@ static void read_prefs(struct most_ctx *c)
     c->pref_col = (uint8_t)v[0];
     most_log(c, 1, "most: bitmaps in %u colours (switch bmp_colours; 1 = no cut)", (unsigned)c->pref_col);
   }
+  /* on by default since 0.5.2 (F54 2026-12-11: ~110 ms a picture instead of ~200, drawn cleanly); bmp_b2b 0 waits for the clear's
+   * answer as before */
+  c->pref_b2b = (uint8_t)!(most_pref_word(c, "bmp_b2b", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
+  if (!c->pref_b2b) most_log(c, 1, "most: a bitmap's clear answered before its picture (switch bmp_b2b 0)");
   c->pref_seg = 0;
   if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= 32000) {
     c->pref_seg = (uint16_t)v[0];

@@ -452,7 +452,9 @@ void term_pump(struct most_ctx *c, struct most_term *t)
           return;
         }
       }
-      if (f->answered || chs_since(now, f->sent_ms) >= pace) {
+      if (f->answered || chs_since(now, f->sent_ms) >= pace ||
+          (c->pref_b2b && f->fkt == F_REMOVEALL && t->qn >= 2 && q_at(t, 1)->fkt == F_BITMAP)) {
+        /* bmp_b2b: the clear's answer is not waited for (it comes while the picture is on its way and is ignored) */
         f->kind = INF_NONE;
         pop(t);
         continue;

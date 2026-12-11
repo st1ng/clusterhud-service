@@ -258,6 +258,7 @@ struct most_ctx {
   uint8_t tmp[32200];               /* one call assembled for the link (switch bmp_seg: up to 32000 + header) */
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
+  uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
   uint8_t tx_mix;                   /* switch most_mix (on by default; 0 = off): on MOST High only the bitmap goes MOST High, the rest type 0 */
   uint8_t direct_foreign;           /* our link delivered another client's drawing call: forwarded messages (SEEN) are not used */
