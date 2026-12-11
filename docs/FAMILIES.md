@@ -85,7 +85,11 @@ Reference documents for the detail behind these tables:
 | Displays | cluster 368x480; HUD 480x240 when fitted | emu |
 | Polygons | kinds 2 and 3 only; 10 points per record on the control channel, 40 in a batch | emu |
 | Quirk | a filled polygon whose first point lies on a straight upward edge stops the display for good: drop straight-line points before sending | emu |
-| Bitmap format | C05 format 0x83; no consumer found in the HMI, treat as unsupported until seen | emu |
+| Bitmap format | C05 format 0x83 (16-bit RLE), sent as type-4 batch records (on the control channel only segment 1 is taken, the rest answer 0x40); red and blue show swapped: sent blue first | emu |
+| Bitmap surface | junction view 0x13 of frame 3 (TopFrame3 0x10): shows after SetVisibility 0x10 and 0x13 and SwitchVisibility hide 0x14 show 0x13 (nbtevo-carplay-advanced docs/in-car-runbook.md 1b, 2026-11-30) | emu |
+| Bitmap box | x / y ignored: a fixed origin about (9, 335) of the 368x480 display; width a multiple of 4; largest fully visible about 359x145, used as 356x144; opaque (no colour key) | emu |
+| Bitmap cap | 60000 bytes compressed (segments past it are dropped) | emu |
+| Colours after conversion | 8, as the MINI F54 HUD | choice |
 | Colours | one map for all (5 = green) | emu |
 | Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 5, context 5, effect 5 | fw |
 | Picture-in-picture | none (layout constant 3) | emu |

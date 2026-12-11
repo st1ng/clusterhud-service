@@ -244,6 +244,11 @@ static void q_reduce(uint8_t *px, uint32_t count, uint32_t colours)
 
 int chs_c05_rle16(const struct chs_picture *p, uint8_t colours, uint8_t *out, uint32_t max, uint8_t *scratch)
 {
+  return chs_c05_rle16x(p, colours, 0, out, max, scratch);
+}
+
+int chs_c05_rle16x(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *out, uint32_t max, uint8_t *scratch)
+{
   struct wr w;
   uint32_t i, j, W, H, PW, k, hdr = 4;
   if (!p || !p->argb || !p->w || !p->h || !scratch || (!out && max))
@@ -255,7 +260,8 @@ int chs_c05_rle16(const struct chs_picture *p, uint8_t colours, uint8_t *out, ui
     for (i = 0; i < W; i++) {
       uint32_t v = row_px(p, i, j), a = v >> 24, px = 0; /* 1-5-5-5: the top bit is the pixel's alpha (test 2026-12-11; was 0x8000, black) */
       if (a >= CHS_C05_ALPHA)
-        px = 0x8000u | (v >> 19 & 31u) << 10 | (v >> 11 & 31u) << 5 | (v >> 3 & 31u);
+        px = bgr ? 0x8000u | (v >> 3 & 31u) << 10 | (v >> 11 & 31u) << 5 | (v >> 19 & 31u)
+                 : 0x8000u | (v >> 19 & 31u) << 10 | (v >> 11 & 31u) << 5 | (v >> 3 & 31u);
       scratch[2 * (j * W + i)] = (uint8_t)(px >> 8);
       scratch[2 * (j * W + i) + 1] = (uint8_t)px;
     }

@@ -486,8 +486,29 @@ static void test_h264(void)
 #endif
 }
 
+
+/* chs_c05_rle16x with bgr: a pure red picture comes out as pure blue (the MINI digital cluster shows it red) */
+static void test_rle16_bgr(void)
+{
+  uint32_t px[8], k;
+  uint8_t a[64], b[64], sc[64];
+  struct chs_picture p;
+  int na, nb;
+  for (k = 0; k < 8; k++) px[k] = 0xFFFF0000u;
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = 4, p.h = 2;
+  na = chs_c05_rle16x(&p, 0, 1, a, sizeof a, sc);
+  for (k = 0; k < 8; k++) px[k] = 0xFF0000FFu;
+  nb = chs_c05_rle16(&p, 0, b, sizeof b, sc);
+  CHECK(na > 0 && na == nb && !memcmp(a, b, (size_t)na));  /* rle16 bgr: red sent as blue */
+  for (k = 0; k < 8; k++) px[k] = 0xFF0000FFu;
+  na = chs_c05_rle16x(&p, 0, 0, a, sizeof a, sc);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));  /* rle16x without bgr = rle16 */
+}
+
 int main(int argc, char **argv)
 {
+  test_rle16_bgr();
   test_text();
   test_scale();
   test_c05(argc > 1 ? argv[1] : 0);

@@ -90,6 +90,7 @@ struct chs_profile {
 #define CHS_QUIRK_NEEDS_SETVIS     0x0020u /* SetVisibility as well as the buffer swap (6WB) */
 #define CHS_QUIRK_NO_BAR           0x0040u /* distance bar accepted but shows nothing (F54) */
 #define CHS_QUIRK_TEXT_FIRST       0x0080u /* frames 11-13 layout */
+#define CHS_QUIRK_C05_BGR          0x0100u /* C05 0x83 pictures show red and blue swapped: sent blue first (MINI digital) */
 
 const struct chs_profile *chs_profile_find(const char *family); /* NULL if unknown */
 const struct chs_profile *chs_profile_generic(uint8_t transport);

@@ -1256,6 +1256,27 @@ static void t_bitmap(void)
   STUB(count(" b c05:") == 19 && count("c05:00130000000083011300") == 1 && count("00 batch ") >= 9 && count("00 batch 2\n") >= 7);
   CHECK(count(" b c05:0013000000008301") == 1 && count(" t0 ") == 0); /* in the batch */
   close_be();
+  /* MINI digital (2026-12-11): the map on the instrument display = C05 0x83 into junction view 0x13 of frame 3 (TopFrame3 0x10) as
+   * type-4 batch records (docs/FAMILIES.md, in-car runbook 1b); 356 x 144 at most, x / y ignored by the unit */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  clear_log();
+  p.x = 0;
+  p.y = 0;
+  p.flags = 0;
+  p.w = 356;
+  p.h = 144;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(4000);
+  dump("minidig_map");
+  CHECK(count(" b c05:0013000000008301") == 1 && count(" t0 c05:") == 0); /* in the batch, format 83, into 0x13 */
+  CHECK(count("204:001001") == 1 && count("204:001301") == 1 && count("20e:00140013") == 1); /* frame 3 + 0x13 shown, swapped in */
+  p.w = 360;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH && lim.limit == 356);
+  close_be();
   /* 6WB HUD: type 1, 2002-byte segments, both planes' SetVisibility */
   wipe();
   set_pref("family", "bmw-6wb");
