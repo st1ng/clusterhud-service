@@ -21,7 +21,7 @@ For the people who write apps for BMW / MINI / Toyota NBT Evo head units and wan
 
 Header: `include/clusterhud.h`. Either of:
 
-- **Link `libclusterhud.so`** (made by `./build.sh` into `plugin/libclusterhud.so`; it carries its own hidden `__aeabi_mem*` helpers and links against `libc.so.3` only; the socket functions are looked up in `libsocket.so.3` at run time). Install it next to your own libraries and link or `dlopen` it.
+- **Link `libclusterhud.so`** (made by `./build.sh` into `plugin/libclusterhud.so`; it carries its own hidden `__aeabi_mem*` helpers and links against `libc.so.3` only; the socket functions are looked up in `libsocket.so.3` at run time). Install it next to your own libraries and link or `dlopen` it. An app that `dlopen`s it carries no clusterhud code at all and stays as it was when the library or the service is missing (iDriveDeck's ShiftDeck worker, below). `make` builds the same library for the computer as `out/host/libclusterhud.so`, so such an app's host tests can load the real client.
 - **Compile the client in** (what nbtevo-carplay-advanced does for its CarPlay adapter): these sources, nothing else, with `-Iinclude -Isrc/proto -Isrc/port`:
 
   ```
@@ -378,6 +378,16 @@ A plugin inside the HMI process (HmiMain3D) that has a DSI client of the MOST se
 - Claim `CHS_AREA_SIDE` with `CHS_KIND_DRAWING` on the displays you want; on a unit that takes no drawings the claim is refused (`CHS_E_UNSUPPORTED`) and you show nothing there. On cars where SIDE and MAP are the same surface (`area.shares`) a picture and a drawing exclude each other.
 - Take the drawing down with `chs_draw(c, display, area, NULL)` when you stop measuring.
 
+#### Example: iDriveDeck ShiftDeck
+
+iDriveDeck's ShiftDeck (a fork, branch `clusterhud-shiftdeck`: `source/native/src/workers/shift_hud.c`, `source/native/src/common/clusterhud_bind.c`, `source/docs/CLUSTERHUD.md`) is a gauges client with no renderer of its own and no MOST writer of its own:
+
+- The worker process that reads RPM and speed from the DME is the one session (`"shiftdeck"`). The HMI plugin only starts it, with a switch, so the other users of the same worker (LaunchDeck) never open a session.
+- It claims `SIDE` with `CHS_KIND_DRAWING` on both displays and writes its own text lines rather than calling `chsd_widgets`: the first line is RPM, or `SHIFT` and RPM at the shift-light target, and the second is speed. A shorter form is used when `text_chars` says the line is short, and a number is never cut. An area with a size and polygons also gets an RPM bar. The drawing at the target carries `urgent = CHS_URGENT_HIGH`.
+- The worker sends a drawing only when the content changes, at most every `refresh_ms` (reaching or leaving the target goes out at once). It removes the drawing when the newest reading is older than 750 ms, and removes it and calls `chs_close` when it ends.
+- It runs only when `$CLUSTERHUD_HOME/libclusterhud-svc.so` exists. It opens `libclusterhud.so` with `dlopen` (its own plugin folder, then the service home), resolves the seven functions it uses, and gives up for the run when no area question is answered within 10 s.
+- Its host tests run the worker against `out/host/libclusterhud.so`, the real service and the `null` back end (`CHS_NULL_FAMILY=mini-f5x-hud`). The HUD log shows `show_drawing d=1 a=1 ... text3="6000 RPM" text4="100 km/h"`, then `clear d=1 a=1` when the worker ends. Nothing appears on the cluster, which has no `SIDE` area in that family. Not run on a head unit yet.
+
 ### A video source
 
 ```c
@@ -481,7 +491,7 @@ out/host/clusterhud-svc &
 cat $CHS_SHM_DIR/clusterhud-null.log          # every call the service would have made to the car
 ```
 
-Use a free port of your own (never the default 42890 in tests) and temporary directories. `CHS_NULL_FAMILY` plays another car (`mini-f5x-hud` takes drawings, `g30-high` takes guidance data only, `bmw-6wb`, ...; the log shows `show_drawing` or `show_guidance` accordingly), and the file `$CHS_SHM_DIR/clusterhud-null-factory` (`cluster`, `hud`, `both`) plays BMW's own output, so you can see your app being pre-empted and resumed. `tools/demo_nav.c` (guidance data and a `chsd_guidance` drawing) and `tools/demo_gauge.c` (a `chsd_widgets` drawing) are longer examples that take the same steps; link them as in the Makefile (`libclusterhud-draw.a`, then `libclusterhud.a`, with the C++ driver).
+An app that `dlopen`s the library points its loader at `out/host/libclusterhud.so` instead of linking `libclusterhud.a` (`tests/shared/run.sh` does this). Use a free port of your own (never the default 42890 in tests) and temporary directories. `CHS_NULL_FAMILY` plays another car (`mini-f5x-hud` takes drawings, `g30-high` takes guidance data only, `bmw-6wb`, ...; the log shows `show_drawing` or `show_guidance` accordingly), and the file `$CHS_SHM_DIR/clusterhud-null-factory` (`cluster`, `hud`, `both`) plays BMW's own output, so you can see your app being pre-empted and resumed. `tools/demo_nav.c` (guidance data and a `chsd_guidance` drawing) and `tools/demo_gauge.c` (a `chsd_widgets` drawing) are longer examples that take the same steps; link them as in the Makefile (`libclusterhud-draw.a`, then `libclusterhud.a`, with the C++ driver).
 
 ## A complete adapter to read
 
