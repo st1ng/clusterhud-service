@@ -130,6 +130,7 @@ Files in `$CLUSTERHUD_HOME/prefs/`, one per key; content is the value, an absent
 | `bmp_noclear` | `1` | tester option "No clear before a picture": once a slot has shown a C05, the next one goes without the RemoveAll before it (a C05 replaces the slot's whole picture: HMIEmu 2026-12-11 on MINI digital, 6WA and 6WB); the first picture of a slot still gets its clear. Untested in a car |
 | `call_wait` | ms, 1-1000 | tester option "Wait time": a single call (control channel or MOST High) waits for its answer at most this long, then the next goes, answered or not (default: the profile's pace, 300 ms if none). Below the 50 ms tick the waits run inside the tick, up to 40 ms a tick. The busy-answer resend is off then (a late answer may be the previous call's) |
 | `bmp_seg` | `16`–`57344` | C05 bytes a call on type 1 (default 2002; the F54 takes one call of 20 KB whole) |
+| `bmp_seg_max` | `64`–`57344` | no C05 segment longer than this, on any transmission type (default: none, the rule above and the profile's figure, e.g. 438 on the MINI F5x HUD's control channel; a larger value changes nothing). For emulators whose MOST bridge drops long messages: IDEmu's master mode loses messages of 497 bytes and more (channel 25), use 400 there. Not needed in a car |
 | `bmp_colours` | `2`–`255`, `1` | colours of a bitmap after the cut (default the profile's); `1` = no cut, all 32768 of ARGB1555 |
 | `hud_sel_poll` | any | asks HUDSelection (C01) every 2 s; over DSI the service never sees the status the cluster sends the HMI |
 

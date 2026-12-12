@@ -1342,6 +1342,67 @@ static void t_bitmap(void)
 }
 
 /* tones to the unit's colours, an explicit palette index, the app's own blink (two drawings), day / night */
+/* bmp_seg_max (emulators whose MOST bridge drops long messages): every C05 segment held to it, the picture split into more calls */
+static unsigned c05_longest(unsigned *calls)
+{
+  const char *q = LOG;
+  unsigned best = 0, n = 0, len;
+  while ((q = strstr(q, " c05:")) != 0) {
+    q += 5;
+    for (len = 0; q[len] && q[len] != '\n'; len++) {}
+    if (len > best) best = len;
+    n++;
+  }
+  *calls = n;
+  return best / 2; /* bytes of the call: header and data */
+}
+
+static void seg_max_run(const char *max, unsigned *longest, unsigned *calls, uint32_t *probe_seg)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  struct chs_bitmap_info bi;
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  if (max) set_pref("bmp_seg_max", max);
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, 250, 116);
+  CHECK(open_be() == 0);
+  run(200);
+  memset(&bi, 0, sizeof bi);
+  B->bitmap_probe(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &bi);
+  *probe_seg = bi.max_segment_bytes;
+  clear_log();
+  p.w = 248;
+  p.h = 116;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
+  run(4000);
+  CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE) == 0);
+  *longest = c05_longest(calls);
+  close_be();
+}
+
+static void t_bitmap_seg_max(void)
+{
+  unsigned l0, n0, l1, n1, l2, n2;
+  uint32_t s0, s1, s2;
+  seg_max_run(0, &l0, &n0, &s0);       /* the profile's 438 */
+  seg_max_run("400", &l1, &n1, &s1);   /* IDEmu master mode: under 497 */
+  seg_max_run("2000", &l2, &n2, &s2);  /* above the rule: no effect */
+  CHECK(s0 == 438 && s1 == 400 && s2 == 438);
+  CHECK(n0 > 1 && l0 > 438);
+  CHECK(l1 == l0 - 38);                /* the full segments are 38 bytes shorter, the header the same */
+  CHECK(n1 >= n0 && n1 * 400 >= (n0 - 1) * 438); /* the same data in more calls */
+  CHECK(l2 == l0 && n2 == n0);
+  STUB(n0 == 17 && n1 == 18);
+  /* below the smallest limit: refused, the rule stays */
+  seg_max_run("63", &l1, &n1, &s1);
+  CHECK(s1 == 438 && l1 == l0);
+}
+
 static void t_tones(void)
 {
   struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
@@ -1987,6 +2048,7 @@ int main(void)
   T(t_factory_seen);
   T(t_sel_poll);
   T(t_bitmap);
+  T(t_bitmap_seg_max);
   T(t_tones);
   T(t_limits);
   T(t_bar);

@@ -772,7 +772,18 @@ static uint16_t surface_of(struct most_term *t, const struct chs_profile_bitmap 
  *  - type 1, 2 or 3 forced: as the first, with that type;
  *  - the control channel: max_segment_ctrl_bytes (6WB 200), else max_segment_bytes when the profile's figure is for it (bmp.most_tx 0:
  *    the MINI's 438, car), else 200 for a family whose profile gives none (generic-most). */
+static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx);
+
+/* The rule below, held to the bmp_seg_max preference when that is smaller (any transmission type). For emulators whose MOST bridge
+ * drops long messages: IDEmu's master mode loses every message of 497 bytes and more on channel 25, so the MINI's 438-byte
+ * control-channel segments are near that edge there; 400 leaves room. A car needs no limit. */
 uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx)
+{
+  uint32_t seg = bmp_seg_rule(c, t, b, tx);
+  return c->pref_seg_max && c->pref_seg_max < seg ? c->pref_seg_max : seg;
+}
+
+static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx)
 {
   uint8_t ttx = term_tx(c, t);
   /* the profile's figure only when it is for type 1 (bmp.most_tx 1): the MINI's 438 is the control channel's, and with it type 1

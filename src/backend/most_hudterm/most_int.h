@@ -54,6 +54,7 @@ enum {
 #define MOST_BATCH_MAX 1000    /* FAMILIES "Batch size about 1000 bytes" */
 #define MOST_REC_MAX 400       /* one record's data at most (packetizer, emu) */
 #define MOST_CTRL_SET_MAX 50   /* FAMILIES "Control-channel Set size 50 bytes" */
+#define MOST_SEG_MAX_MIN 64      /* bmp_seg_max: the smallest limit taken (a 248 x 72 strip of ~3 KB then needs ~50 calls) */
 #define MOST_SEG_HIGH_MAX 57344 /* picture bytes in one type-1 C05 call: one MOST High block of up to 61 frames of 1006 (HMIEmu 2026-12-11) */
 #define MOST_TX_TERM 0xFF      /* a call that goes with the terminal's type */
 /* Types 1..3 are the head unit's "async" types (libimp_sys_most_base DSYSMOSTTypes::isAsyncMsg; isCtrlMsg = 0 and 4): all three go
@@ -262,6 +263,7 @@ struct most_ctx {
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
+  uint16_t pref_seg_max;            /* switch bmp_seg_max: no C05 segment longer than this (emulators); 0 = the rule alone */
   uint16_t pref_wait;               /* switch call_wait: a single call waits for its answer at most this many ms (1..1000), a test of
                                      * the real unit; 0 = the display's pace_ms (300 if none) */
   uint8_t tx_mix;                   /* switch most_mix (on by default; 0 = off): on MOST High only the bitmap goes MOST High, the rest type 0 */

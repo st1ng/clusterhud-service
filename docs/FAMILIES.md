@@ -64,6 +64,7 @@ Reference documents for the detail behind these tables:
 | Extended covers | GUIDANCE (layer order frame3 > frame2/frame1; speed and limit stay on top) | car |
 | Colours after conversion | 8 (median cut) by default; 64, 128 and no cut (`bmp_colours`) look better and cost about the same time | car 2026-12-09 |
 | Segment bytes | 438 per call on the control channel; over MOST High (type 1) one call of 2002 bytes and more: the unit JOINS the blocks (one C05 of ~20 KB drew whole; both emulators draw only the first 2002 bytes) | car 2026-12-09 |
+| Segment cap (pref) | `bmp_seg_max` holds every C05 segment to at most that many bytes (64 up to the rule; default: the rule alone, 438 here). IDEmu's master mode drops MOST messages of 497 bytes and more on channel 25, so 438 is close to its edge there: `bmp_seg_max 400`. A car needs none | emu |
 | Time per picture | type 0: ~100 ms a call (248x116 bands: 17 calls, 1.8 s); type 1: 7 KB in one call 0.7 s with a first picture's 4 extra calls; later pictures (C05 + one call) 200-400 ms, full width, any colour count | car 2026-12-09 |
 | SIDE and MAP | same surface 0x13: they exclude each other | car |
 | Needs | HUD coded; guidance needs HUDSelection Navi flag | car |

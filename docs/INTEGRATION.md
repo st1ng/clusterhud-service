@@ -277,7 +277,7 @@ int fit_picture(chs_t *c, uint8_t display, uint8_t area, unsigned want_w, unsign
 }
 ```
 
-Then send ARGB8888 pixels with `chs_bitmap(c, display, area, &(struct chs_bitmap){ .x = x, .y = y, .w = w, .h = h, .format = CHS_PIX_ARGB8888, .flags = flags, .pixels = rgba })`. `CHS_E_BUSY` means the previous picture is still going out: drop this one, do not queue. `bi.ms_per_picture` tells how often a picture can change; a car that takes 2 s per picture is not a video screen.
+Then send ARGB8888 pixels with `chs_bitmap(c, display, area, &(struct chs_bitmap){ .x = x, .y = y, .w = w, .h = h, .format = CHS_PIX_ARGB8888, .flags = flags, .pixels = rgba })`. `CHS_E_BUSY` only means the service has not read the previous picture from the shared file yet: drop this one and send whatever is newest at your next step, do not queue. While the unit is still sending an older picture the service takes yours anyway and keeps it as the one waiting (one waits, the newest replaces it, as with drawings); being busy is never reported as `REFUSED`. `bi.ms_per_picture` tells how often a picture can change; a car that takes 2 s per picture is not a video screen.
 
 ## Priority
 
@@ -293,6 +293,8 @@ Urgency is for events that cannot wait, not for staying on screen. Set it with `
 ## Lifecycle rules
 
 - **`chs_open`** never blocks. If nothing answers on 127.0.0.1:42890 the library starts the service once (from `$CLUSTERHUD_HOME`, default `/var/opt/hmi/data/rw/clusterhud`) and keeps trying; the service exits by itself 60 s after its last session.
+- **The service holds none of your descriptors**: the library starts it with stdin, stdout and stderr only (on the unit `spawn()` with a descriptor map, on a computer the child closes the rest), so your sockets and lock ports stay yours alone.
+- **Emulators**: a MOST bridge that drops long messages (IDEmu's master mode loses MOST messages of 497 bytes and more on channel 25) needs the service preference `bmp_seg_max` (e.g. `400`), which holds every C05 picture segment to that many bytes; see `ARCHITECTURE.md` and `FAMILIES.md`. A car needs nothing.
 - **Poll at least once a second** (`chs_poll`; or wait on `chs_fd()`). It receives answers and events, sends the heartbeat and resends your state after a restart. Three seconds of silence release all your areas.
 - **Events**: `OWNED` (shown), `PREEMPTED` (someone else took it, your state is kept), `RESUMED`, `FACTORY`, `CAPS_CHANGED` (ask `chs_caps` again), `RESTARTED` (service came back; the library already resent your claims and latest content), `REFUSED` (a content call was refused after it was acknowledged; `detail` is `-(CHS_E_*)`). An app that does not care can ignore all of them; log them, it is the best debugging tool there is.
 - **Service restart** costs you nothing: new `epoch`, the library says HELLO again and resends. Do not re-send anything yourself on `RESTARTED`.

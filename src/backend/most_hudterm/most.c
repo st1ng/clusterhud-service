@@ -313,6 +313,11 @@ static void read_prefs(struct most_ctx *c)
     c->pref_seg = (uint16_t)v[0];
     most_log(c, 1, "most: bitmap segments of %u bytes on type 1 (switch bmp_seg)", (unsigned)c->pref_seg);
   }
+  c->pref_seg_max = 0;
+  if (most_pref_num(c, "bmp_seg_max", v, 1) == 1 && v[0] >= MOST_SEG_MAX_MIN && v[0] <= MOST_SEG_HIGH_MAX) {
+    c->pref_seg_max = (uint16_t)v[0];
+    most_log(c, 1, "most: bitmap segments of at most %u bytes (switch bmp_seg_max)", (unsigned)c->pref_seg_max);
+  }
   /* call_wait (tester option "Wait time"): the next single call goes when the answer comes or after this many ms, whichever is first
    * (default: the profile's pace_ms, 300 ms if none); the F54 answers a C05 in about 100 ms (2026-12-11) */
   c->pref_wait = 0;
