@@ -414,7 +414,9 @@ struct chs_bitmap {
 };
 
 /* Never cropped silently: outside the box or over a byte limit is
- * CHS_E_TOO_BIG. CHS_E_BUSY while the previous picture is still going out. */
+ * CHS_E_TOO_BIG. CHS_E_BUSY while the service has not read the previous
+ * picture yet; a picture taken while the unit still sends an older one waits
+ * (the newest replaces it) and is never refused for that. */
 int chs_bitmap(chs_t *c, uint8_t display, uint8_t area, const struct chs_bitmap *b);
 
 #define CHS_VID_KEYFRAME 0x01u

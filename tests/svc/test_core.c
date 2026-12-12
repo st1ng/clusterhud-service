@@ -1244,6 +1244,72 @@ static void t_bitmap(void)
   teardown();
 }
 
+/* a slow back end: while it sends one picture, the newest waits (latest wins, never more than one), BUSY is never REFUSED */
+static void t_bitmap_busy(void)
+{
+  struct client a;
+  struct chs_m_bitmap m;
+  uint32_t px[8] = {0x10000001, 1, 2, 3, 4, 5, 6, 7};
+  int n;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "a");
+  CHECK(cl_hello(&a, "a"));
+  keepalive(&a);
+  CHECK_EQ(cl_claim(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP), CHS_OK);
+  memset(&m, 0, sizeof m);
+  m.display = 1;
+  m.area = CHS_AREA_MAP;
+  m.format = CHS_PIX_ARGB8888;
+  m.w = 4;
+  m.h = 2;
+  m.bytes = 32;
+  m.frame = 1;
+  shm_put(&a, 1, 2, 1, px, 32);
+  CHECK_EQ(cl_ack(&a, CHS_M_BITMAP, &m, sizeof m), CHS_OK);
+  CHECK_EQ(fk_count("px=10000001"), 1);
+  /* the first picture is still going out */
+  g_fk[0].busy = 1;
+  n = fk_count("show_bitmap");
+  px[0] = 0x10000002;
+  shm_put(&a, 1, 2, 2, px, 32);
+  m.frame = 2;
+  CHECK_EQ(cl_ack(&a, CHS_M_BITMAP, &m, sizeof m), CHS_OK); /* taken, waits */
+  CHECK_EQ(shm_taken(&a, 1, 2), 2);
+  px[0] = 0x10000003;
+  shm_put(&a, 1, 2, 3, px, 32);
+  m.frame = 3;
+  CHECK_EQ(cl_ack(&a, CHS_M_BITMAP, &m, sizeof m), CHS_OK); /* replaces the waiting one */
+  CHECK_EQ(shm_taken(&a, 1, 2), 3);
+  step_ms(300);
+  CHECK_EQ(fk_count("show_bitmap"), n);
+  g_fk[0].busy = 0;
+  step_ms(100);
+  CHECK_EQ(fk_count("px=10000002"), 0);
+  CHECK_EQ(fk_count("px=10000003"), 1);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  step_ms(300); /* sent once */
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  /* a back end that answers BUSY from show_bitmap itself (its terminal not ready): the same, and no REFUSED */
+  g_fk[0].rc_bitmap = CHS_E_BUSY;
+  px[0] = 0x10000004;
+  shm_put(&a, 1, 2, 4, px, 32);
+  m.frame = 4;
+  CHECK_EQ(cl_ack(&a, CHS_M_BITMAP, &m, sizeof m), CHS_OK);
+  step_ms(300);
+  CHECK(fk_count("px=10000004") >= 1); /* tried, and tried again */
+  g_fk[0].rc_bitmap = 0;
+  n = fk_count("px=10000004");
+  step_ms(100);
+  CHECK_EQ(fk_count("px=10000004"), n + 1); /* now it went out */
+  step_ms(300);
+  CHECK_EQ(fk_count("px=10000004"), n + 1);
+  CHECK(!cl_has_event(&a, CHS_EV_REFUSED));
+  cl_close(&a);
+  teardown();
+}
+
 static void t_video(void)
 {
   struct client a;
@@ -2029,6 +2095,7 @@ int main(void)
   t_drawing();
   t_drawing_owners();
   t_drawing_busy();
+  t_bitmap_busy();
   t_guidance_data_only();
   t_kinds_masked();
   t_bitmap();
