@@ -55,6 +55,8 @@ const struct chs_profile chs_profile_mini_digital = {
             .native_format = CHS_PIX_ARGB1555, /* Bitmap format: C05 format 0x83 */
             .colours = 8,                      /* Colours after conversion: 8, as the F54 HUD */
             .video = 2,                        /* Video into this area as paced bitmaps */
+            .most_tx = 1,                      /* Bitmaps as type 1 (MOST High, up to 56 KB a call) while the small calls stay on type 4,
+                                                * as on the 6WB; switch bmp_tx 4 keeps them in the type 4 batches (390-byte records) */
             .c05_format = 0x83,
             .surface = 0x13,                   /* Bitmap surface: junction view 0x13 */
             .nominal = { 0, 0, 356, 144 },     /* Bitmap box: 356x144 from the fixed origin (x, y ignored) */

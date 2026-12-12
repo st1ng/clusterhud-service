@@ -312,6 +312,8 @@ static void read_prefs(struct most_ctx *c)
    * clear), so after the first picture the RemoveAll is left out: one call per picture instead of two */
   c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
   if (c->pref_noclear) most_log(c, 1, "most: no clear before a bitmap once its slot shows one (switch bmp_noclear)");
+  c->pref_bmp_tx4 = (uint8_t)(most_pref_word(c, "bmp_tx", w, sizeof w) == 0 && w[0] == '4' && !w[1]);
+  if (c->pref_bmp_tx4) most_log(c, 1, "most: bitmaps in the type 4 batches, not type 1 (switch bmp_tx 4)");
   c->pref_seg = 0;
   if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= MOST_SEG_HIGH_MAX) {
     c->pref_seg = (uint16_t)v[0];

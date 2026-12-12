@@ -278,6 +278,7 @@ struct most_ctx {
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
+  uint8_t pref_bmp_tx4;             /* switch bmp_tx 4: a profile's bmp.most_tx 1 ignored, bitmaps in the type 4 batches (not BATCH_NO_C05) */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
   uint16_t pref_seg_max;            /* switch bmp_seg_max: no C05 segment longer than this (emulators); 0 = the rule alone */
   uint16_t pref_wait;               /* switch call_wait: a single call waits for its answer at most this many ms (1..1000), a test of

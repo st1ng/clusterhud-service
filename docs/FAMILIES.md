@@ -91,7 +91,7 @@ Reference documents for the detail behind these tables:
 | Bitmap surface | junction view 0x13 of frame 3 (TopFrame3 0x10): shows after SetVisibility 0x10 and 0x13 and SwitchVisibility hide 0x14 show 0x13 (nbtevo-carplay-advanced docs/in-car-runbook.md 1b, 2026-11-30) | emu |
 | Bitmap box | x / y ignored: a fixed origin about (9, 335) of the 368x480 display; width a multiple of 4; largest fully visible about 359x145, used as 356x144; opaque (no colour key) | emu |
 | Bitmap cap | 60000 bytes compressed (segments past it are dropped) | emu |
-| Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block; the cluster grants up to 61 frames of 1006 bytes a block for C05 (60 KB), so a whole full-colour picture goes as one call. Emulation 2026-12-11 (fixed MediaLB model and MOST High stand-in): 4 to 56 KB in one call each drew whole; 60 KB (62 frames) needs a second block and did not draw. Car unmeasured (plugin's Size probe). Type 4 is the default, type 1 the fallback (switch most_tx) | emu |
+| Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block; the cluster grants up to 61 frames of 1006 bytes a block for C05 (60 KB), so a whole full-colour picture goes as one call. Emulation 2026-12-11 (fixed MediaLB model and MOST High stand-in): 4 to 56 KB in one call each drew whole; 60 KB (62 frames) needs a second block and did not draw. Car unmeasured (plugin's Size probe). Bitmaps go as type 1 while the small calls stay on type 4 (as on the 6WB); switch bmp_tx 4 keeps them in the type 4 batches (390-byte records) | emu |
 | Colours after conversion | 8, as the MINI F54 HUD | choice |
 | Colours | one map for all (5 = green) | emu |
 | Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 5, context 5, effect 5 | fw |
@@ -130,6 +130,7 @@ Reference documents for the detail behind these tables:
 | Bitmap origin (HUD) | junction-view origin at plane (196,62); x ≥ -196, y ≥ -62 | emu |
 | Bitmap extended box (HUD) | 482x211 at (-194,-49) | emu |
 | Segment bytes | 200 on the control channel, 2002 as type 1 over MOST High | emu, ref |
+| Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block (the cluster grants 65 frames of 1006). The 2002 above was an emulator limit (HMIEmu MOST High stand-in, fixed 2026-12-11: 57.6 KB drew in one call). Car unmeasured | emu |
 | GUIDANCE box (HUD, instance 0x02) | not known; (88,12) 56x70 used as a guess | ? |
 | Slot buffer | 135,540 bytes; a second C05 replaces the first | emu |
 | Batch | 0x300 refuses C05: bitmaps go as type 1 | emu |

@@ -766,8 +766,9 @@ static uint16_t surface_of(struct most_term *t, const struct chs_profile_bitmap 
 }
 
 /* Segment size and type of a bitmap's C05 calls on this terminal:
- *  - type 4 and CHS_QUIRK_BATCH_NO_C05 (the 6WB refuses C05 in a batch with ErrorAck (handle, 03)) or bmp.most_tx 1: type 1, single
- *    MOST High messages of max_segment_bytes (2002 data + the 10-byte header: one block of 2 frames, HMIEmu mini-f5x-hud 8.7);
+ *  - type 4 and CHS_QUIRK_BATCH_NO_C05 (the 6WB refuses C05 in a batch with ErrorAck (handle, 03)) or bmp.most_tx 1 (MINI digital;
+ *    not with the switch bmp_tx 4): type 1, single MOST High messages of max_segment_high_bytes (6WB, MINI digital: 57344, one block,
+ *    HMIEmu 2026-12-11), else max_segment_bytes for type 1, else 2002;
  *  - type 4 otherwise: in the batch, 390 data bytes (one record of at most 400);
  *  - type 1, 2 or 3 forced: as the first, with that type;
  *  - the control channel: max_segment_ctrl_bytes (6WB 200), else max_segment_bytes when the profile's figure is for it (bmp.most_tx 0:
@@ -791,7 +792,7 @@ static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const stru
   uint32_t big = b->max_segment_high_bytes && b->max_segment_high_bytes <= MOST_SEG_HIGH_MAX ? b->max_segment_high_bytes
                  : b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes
                                                                                          : 2002;
-  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1)) || MOST_TX_HIGH(ttx)) {
+  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || (b->most_tx == 1 && !c->pref_bmp_tx4))) || MOST_TX_HIGH(ttx)) {
     *tx = ttx == 4 ? 1 : ttx;
     return c->pref_seg ? c->pref_seg : big;
   }

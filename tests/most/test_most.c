@@ -1292,10 +1292,25 @@ static void t_bitmap(void)
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(4000);
   dump("minidig_map");
-  CHECK(count(" b c05:0013000000008301") == 1 && count(" t0 c05:") == 0); /* in the batch, format 83, into 0x13 */
+  /* type 1 while the terminal stays on type 4 (bmp.most_tx 1, as the 6WB): the whole picture in one MOST High call */
+  CHECK(count(" t1 c05:0013000000008301") == 1 && count(" t1 c05:") == 1 && count(" b c05:") == 0 && count(" t0 c05:") == 0);
+  CHECK(count("00 batch ") >= 1); /* the frame and SetVisibility calls still in batches */
   CHECK(count("204:001001") == 1 && count("204:001301") == 1 && count("20e:00140013") == 1); /* frame 3 + 0x13 shown, swapped in */
   p.w = 360;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH && lim.limit == 356);
+  close_be();
+  /* switch bmp_tx 4: the picture in the type 4 batches, 390-byte records */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("bmp_tx", "4");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  clear_log();
+  p.w = 356;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(4000);
+  CHECK(count(" b c05:0013000000008301") == 1 && count(" t1 c05:") == 0 && count(" t0 c05:") == 0); /* in the batch, format 83 */
   close_be();
   /* ... and with the switch most_tx 1 (MOST High single): C05 calls of one block (56 KB of picture) at most, type 1 */
   wipe();
@@ -1323,7 +1338,7 @@ static void t_bitmap(void)
     CHECK(longest > 0 && longest <= 10 + 57344);
   }
   close_be();
-  /* 6WB HUD: type 1, 2002-byte segments, both planes' SetVisibility */
+  /* 6WB HUD: type 1, segments of up to 56 KB (one MOST High block), both planes' SetVisibility */
   wipe();
   set_pref("family", "bmw-6wb");
   cluster(0x0101, 0x0102);
@@ -1337,7 +1352,7 @@ static void t_bitmap(void)
   p.flags = CHS_BMP_EXTENDED;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(3000);
-  STUB(count("02 t1 c05:002cff3effcf810d") == 1 && count("02 t1 c05:") == 13);
+  STUB(count("02 t1 c05:002cff3effcf8101") == 1 && count("02 t1 c05:") == 1); /* one call: was 13 of 2002 bytes */
   CHECK(count("02 t1 c05:002cff3effcf8101") == 1); /* type 1, format 81, at (-194,-49) */
   CHECK(count("20e:002d002c") == 1 && count("204:002d00") == 1);
   close_be();
