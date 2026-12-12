@@ -581,9 +581,7 @@ int chs_poll(chs_t *c, struct chs_event *ev)
 {
   if (!c) return CHS_E_ARG;
   tick(c);
-#ifdef CHS_HOST
   chs_spawn_reap();
-#endif
   if (c->ev_n) {
     if (!ev) return 1;
     *ev = c->evq[c->ev_head];

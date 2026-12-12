@@ -61,7 +61,9 @@ LIBS=(-Lout/stubs -l:libc.so.3)
 VERIFIED_IMPORTS=" __get_errno_ptr _exit calloc chmod clock_gettime close closedir devctl dlopen dlsym fcntl fdatasync free getenv
  getpid kill lseek malloc memcpy memmove memset mkdir mmap msync munmap open opendir pathmgr_symlink pathmgr_unlink pipe
  pthread_create pthread_detach read readdir rename sleep snprintf spawn spawnl spawnle strcmp strlen strtol sync sysmgr_reboot
- unlink usleep write "
+ unlink usleep write sigemptyset sigfillset waitpid "
+# sigemptyset sigfillset waitpid: imports of iDriveDeck's released libShiftDeck.so (it starts its workers with spawn() the same
+# way, src/client/spawn.c), which runs in cars; all three are exports of the unit's libc.so.3.
 
 # ---- helpers --------------------------------------------------------------------
 # compile every source of the given directories into $B/<soname>/..., echo the object list
