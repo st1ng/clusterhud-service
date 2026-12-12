@@ -53,6 +53,8 @@ enum {
  * [length of the records u16][records]. */
 #define MOST_BATCH_MAX 1000    /* FAMILIES "Batch size about 1000 bytes" */
 #define MOST_REC_MAX 400       /* one record's data at most (packetizer, emu) */
+#define MOST_TX4_SILENT_MS 8000 /* type 4 on probation over DSI: no answer in this long, none taken = failed (issue #46 branch) */
+#define MOST_TXC_FLUSH 0x100   /* TXControl value of the packetizer flush */
 #define MOST_CTRL_SET_MAX 50   /* FAMILIES "Control-channel Set size 50 bytes" */
 #define MOST_SEG_MAX_MIN 64      /* bmp_seg_max: the smallest limit taken (a 248 x 72 strip of ~3 KB then needs ~50 calls) */
 #define MOST_SEG_HIGH_MAX 57344 /* picture bytes in one type-1 C05 call: one MOST High block of up to 61 frames of 1006 (HMIEmu 2026-12-11) */
@@ -88,6 +90,16 @@ struct most_link {
   volatile uint8_t attached, registered, registry; /* registry: a registry was seen */
   volatile uint16_t host_of[2];  /* device of 82/00 and 82/02, 0 = not in the registry */
   void *priv;
+  /* The head unit's packetizer flush after a type 4 batch (DSI: the J5 collects type 4 calls into 0x300 blocks and sends them by its
+   * own timer; CHBFunctionBase::sendPacketizerFlush says "send now"): the function of the batch's last call, type 4, TXControl 0x100,
+   * OpType 0xC, no data. 0 = the link has none (UDP, tests without it). From nbtevo-carplay-advanced fix-issue46-straight-first-point. */
+  int (*flush)(struct most_link *l, uint16_t dst, uint8_t inst, uint16_t fkt);
+  /* batch_async: a batch is not one message the unit answers as one (DSI type 4: separate messages, the answers come when the J5
+   * sends them): the next batch goes without waiting, and the type is decided by the answers as they come (term.c, tx4_*). */
+  uint8_t batch_async;
+  /* batch_tx1 (switch batch_tx1): a batch goes as our own 0x300 block in one type 1 message (OpType 0 Set: length u16, records),
+   * the J5's batching and its timer left out; the unit answers with a 0x300 block of answers (split in term.c). Untested in a car. */
+  uint8_t batch_tx1;
 };
 
 struct most_link *most_link_default(void);       /* link_dsi.c (unit) or link_udp.c (CHS_HOST) */
@@ -156,6 +168,10 @@ struct most_term {
   /* transmission type */
   uint8_t tx, tx_state, tx_forced, tx_kept;
   uint32_t tx_fail_ms;
+  /* type 4 on probation over a batch_async link (issue #46 branch, txSwitch): the first picture call sent since the type changed,
+   * picture calls taken (ResultAck) and refused as not available (0x41). 3 refused or 8 s without an answer, none taken: failed. */
+  uint32_t tx4_first_ms;
+  uint16_t tx4_taken, tx4_na;
 
   /* queue and pacing */
   struct most_call *q;

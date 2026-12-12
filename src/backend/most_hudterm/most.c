@@ -304,6 +304,10 @@ static void read_prefs(struct most_ctx *c)
    * answer as before */
   c->pref_b2b = (uint8_t)!(most_pref_word(c, "bmp_b2b", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
   if (!c->pref_b2b) most_log(c, 1, "most: a bitmap's clear answered before its picture (switch bmp_b2b 0)");
+  /* batch_tx1 (test switch, untested in a car; nbtevo-carplay-advanced issue #46 branch, its hud_tx 1): type 4 batches go as our own
+   * 0x300 block in one type 1 message, without the J5's batching and its timer (link_dsi.c) */
+  c->link->batch_tx1 = (uint8_t)(most_pref_word(c, "batch_tx1", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->link->batch_tx1) most_log(c, 1, "most: type 4 batches as our own 0x300 blocks, transmission type 1 (switch batch_tx1)");
   /* tester switch: a C05 replaces the slot's whole picture (HMIEmu 2026-12-11: MINI digital, 6WA, 6WB, 200 in a row without a
    * clear), so after the first picture the RemoveAll is left out: one call per picture instead of two */
   c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);

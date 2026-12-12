@@ -14,6 +14,8 @@
 
 struct fake;
 struct fake *fake_reset(uint16_t host0, uint16_t host2, char *log, unsigned cap);
+void fake_dsi(struct fake *f);
+void fake_release(struct fake *f);
 void fake_size(struct fake *f, uint16_t h, uint16_t w, uint16_t ht);
 void fake_inject(uint16_t src, uint16_t dst, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const uint8_t *d, unsigned n);
 /* the parts of struct fake the tests set (same layout as link_fake.c) */
@@ -2012,6 +2014,113 @@ static void t_outline(void)
   close_be();
 }
 
+/* Type 4 over a link like the head unit's DSI one (nbtevo-carplay-advanced fix-issue46-straight-first-point): the packetizer flush
+ * after every batch, the next batch without waiting for the answers, the type decided by the answers as they come (3 refused with
+ * 0x41 or 8 s silent, none taken: failed), and the switch batch_tx1 (our own 0x300 block, type 1). A tester's MINI digital showed one
+ * picture in 10-20 s with clusterhud's waiting batches and no flush. */
+static void t_tx4_flush(void)
+{
+  char b[16];
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  struct chs_guidance g2 = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 150, "Ringstrasse", 2);
+  unsigned nb;
+  /* answered: every batch followed by its flush (the last record's function), type 4 decided by the first picture call taken */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  fake_dsi(F);
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(500);
+  dump("tx4flush");
+  nb = count("00 batch ");
+  CHECK(nb >= 1 && count("00 flush ") == nb);
+  CHECK(count(" t0 ") == 0 && count(" t1 ") == 0);
+  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '4');
+  close_be();
+  /* answers held back (the J5's late block): the next picture goes at once, not after 3 s; released, they decide type 4 */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  fake_dsi(F);
+  F->late_batch = 1;
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(200);
+  fake_release(F); /* the size answers */
+  run(200);
+  nb = count("00 batch ");
+  CHECK(count("00 b 21d:") == 1);
+  show(CHS_DISPLAY_CLUSTER, &g2); /* the first picture's answers still held */
+  run(50);
+  CHECK(count("00 batch ") > nb && count("00 b 21d:") == 2);
+  CHECK(count(" t1 ") == 0 && get_state("most_tx_00", b, sizeof b) < 0);
+  fake_release(F);
+  run(100);
+  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '4');
+  close_be();
+  /* never answered: kept on type 4 for 8 s after the first picture call (no 3 s fall-back), then failed */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  fake_dsi(F);
+  F->silent_batch = 1;
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(7500);
+  CHECK(count(" t1 ") == 0 && bcount("no picture call answered in 8 s") == 0);
+  run(6000);
+  CHECK(bcount("no picture call answered in 8 s") == 1);
+  close_be();
+  /* refused as not available: failed after 3 */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  fake_dsi(F);
+  F->na41_batch = 1;
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(300);
+  CHECK(bcount("3 picture calls refused as not available (0x41)") == 1);
+  close_be();
+  /* most_tx 4 forced: silence never fails it */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("most_tx", "4");
+  cluster(0x0101, 0);
+  fake_dsi(F);
+  F->silent_batch = 1;
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(9000);
+  CHECK(bcount("answered in 8 s") == 0 && count(" t1 ") == 0 && count("00 flush ") == count("00 batch "));
+  close_be();
+  /* batch_tx1: one block of type 1 per batch, no flush; the block of answers counts call by call */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("batch_tx1", "1");
+  cluster(0x0101, 0);
+  fake_dsi(F);
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(500);
+  dump("batchtx1");
+  CHECK(count("00 block ") >= 1 && count("00 flush ") == 0 && count("00 batch ") == 0);
+  CHECK(bcount("switch batch_tx1") == 1);
+  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '4');
+  CHECK(count("00 b 21d:") >= 1);
+  close_be();
+  /* a link without a flush (UDP, HMIEmu) stays as before: no flush lines */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(500);
+  CHECK(count("00 batch ") >= 1 && count("flush") == 0);
+  close_be();
+}
+
 int main(void)
 {
   const char *h = getenv("CLUSTERHUD_HOME");
@@ -2038,6 +2147,7 @@ int main(void)
   T(t_golden_tx4);
 #endif
   T(t_fallback);
+  T(t_tx4_flush);
   T(t_pacing);
   T(t_registry);
   T(t_handles);

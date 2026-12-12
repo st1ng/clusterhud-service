@@ -313,6 +313,24 @@ static int send_single(struct most_ctx *c, struct most_term *t, const struct mos
   return c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, k->fkt, MOST_OP_START_RA, p, n, tx);
 }
 
+static void tx4_reset(struct most_term *t)
+{
+  t->tx4_first_ms = 0;
+  t->tx4_taken = 0;
+  t->tx4_na = 0;
+}
+
+static int is_pic_call(uint16_t fkt)
+{
+  return fkt == F_POLYGON || fkt == F_REMOVEALL || fkt == F_SWITCHVIS;
+}
+
+/* type 4 decided by the answers as they come (a batch_async link, see most_int.h) */
+static int tx4_async(const struct most_ctx *c, const struct most_term *t)
+{
+  return c->link->batch_async && !c->link->batch_tx1 && t->tx == 4 && t->tx_state == TXS_PROBE && c->pref_tx < 0;
+}
+
 static void tx_ok(struct most_ctx *c, struct most_term *t)
 {
   char name[24];
@@ -330,6 +348,7 @@ static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
   char name[24];
   t->inf.kind = INF_NONE;
   t->qn = 0;
+  tx4_reset(t);
   if (c->pref_tx >= 0) {
     most_log(c, 0, "most: 82/%02x: batch %s; type %d forced by the switch most_tx, kept", t->inst, why, c->pref_tx);
     return;
@@ -408,6 +427,19 @@ static unsigned send_batch(struct most_ctx *c, struct most_term *t)
   f->answered = 0;
   f->sent_ms = most_now(c);
   c->link->send_batch(c->link, t->host, t->inst, r, len);
+  /* the packetizer flush right after the batch's calls: the J5 sends them now, not at its timer (most_int.h, link_dsi.c) */
+  if (c->link->flush && !c->link->batch_tx1) c->link->flush(c->link, t->host, t->inst, f->fk[taken - 1]);
+  if (c->link->batch_async && !c->link->batch_tx1) {
+    /* not waited for as a whole: the next batch goes now; on probation the answers decide as they come (term_pump) */
+    unsigned i;
+    if (tx4_async(c, t) && !t->tx4_first_ms)
+      for (i = 0; i < taken; i++)
+        if (is_pic_call(f->fk[i])) {
+          t->tx4_first_ms = f->sent_ms ? f->sent_ms : 1;
+          break;
+        }
+    f->kind = INF_NONE;
+  }
   return taken;
 }
 
@@ -435,6 +467,19 @@ void term_pump(struct most_ctx *c, struct most_term *t)
   uint32_t now = most_now(c);
   uint16_t pace = c->pref_wait ? c->pref_wait : t->pace_ms ? t->pace_ms : 300;
   if (!t->host || !c->link->registered) return;
+  if (tx4_async(c, t)) {
+    /* type 4 on probation over DSI (issue #46 branch, txSwitch): a picture call taken decides it; 3 refused as not available (0x41)
+     * or none answered in 8 s, and none taken, fail it */
+    if (t->tx4_taken) {
+      tx_ok(c, t);
+    } else if (t->tx4_na >= 3) {
+      tx_failed(c, t, "3 picture calls refused as not available (0x41)");
+      return;
+    } else if (t->tx4_first_ms && chs_since(now, t->tx4_first_ms) >= MOST_TX4_SILENT_MS) {
+      tx_failed(c, t, "no picture call answered in 8 s");
+      return;
+    }
+  }
   while (budget--) {
     struct most_inflight *f = &t->inf;
     if (f->kind == INF_SINGLE) {
@@ -498,6 +543,7 @@ void term_pump(struct most_ctx *c, struct most_term *t)
     if (t->tx_state == TXS_FAILED) { /* NO_TX0: type 4 tried again after 10 s (nothing is queued while it failed) */
       if (chs_since(now, t->tx_fail_ms) < 10000) return;
       t->tx_state = TXS_PROBE;
+      tx4_reset(t);
       t->redraw_due = 1;
       most_changed(c, CHS_CHG_CAPS);
     }
@@ -545,6 +591,10 @@ static void on_answer(struct most_ctx *c, struct most_term *t, const struct most
   uint8_t code = rx->n >= 3 ? rx->d[2] : rx->n >= 1 ? rx->d[0] : 0;
   if (rx->op == MOST_OP_RESULTACK) t->answers++;
   if (err) t->refused++;
+  if (tx4_async(c, t) && is_pic_call(rx->fkt)) {
+    if (rx->op == MOST_OP_RESULTACK) t->tx4_taken++;
+    else if (err && code == 0x41) t->tx4_na++;
+  }
   if (f->kind == INF_SINGLE && rx->fkt == f->fkt && !f->answered) {
     f->answered = 1;
     f->ans_ms = most_now(c);
@@ -609,6 +659,26 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
   if (rx->fb != MOST_FB_HUD) return;
   t = term_of_inst(c, rx->inst);
   if (!t) return;
+  if (c->link->batch_tx1 && direct && rx->dst == self && rx->src != self && rx->fkt == F_BATCH && rx->n >= 2 &&
+      rx->op != MOST_OP_ERRORACK &&
+      rx->op != MOST_OP_ERROR) {
+    /* batch_tx1: the unit answers our block with a block (0x300): length u16, then records [fkt << 4 | op u16][length u16][data],
+     * each counted as a single answer (issue #46 branch c610c54) */
+    const uint8_t *r = rx->d + 2, *e = rx->d + rx->n;
+    while (r + 4 <= e) {
+      struct most_rx a = *rx;
+      uint16_t rn = (uint16_t)(r[2] << 8 | r[3]);
+      if (r + 4 + rn > e) break;
+      a.fkt = (uint16_t)(r[0] << 4 | r[1] >> 4);
+      a.op = (uint8_t)(r[1] & 15);
+      a.d = r + 4;
+      a.n = rn;
+      a.full = rn;
+      if (a.op == MOST_OP_RESULTACK || a.op == MOST_OP_ERRORACK || a.op == MOST_OP_ERROR) on_answer(c, t, &a);
+      r += 4 + rn;
+    }
+    return;
+  }
   if (direct && rx->dst == self && rx->src != self &&
       (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR))
     on_answer(c, t, rx);

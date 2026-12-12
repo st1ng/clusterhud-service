@@ -222,7 +222,7 @@ static void udp_close(struct most_link *l)
   l->registered = 0;
 }
 
-static struct most_link g_link_udp = { "udp", udp_open, udp_close, udp_send, udp_send_batch, udp_poll, 0, 0, 0, 0, { 0, 0 }, 0 };
+static struct most_link g_link_udp = { "udp", udp_open, udp_close, udp_send, udp_send_batch, udp_poll, 0, 0, 0, 0, { 0, 0 }, 0, 0, 0, 0 };
 
 struct most_link *most_link_default(void) { return &g_link_udp; }
 
