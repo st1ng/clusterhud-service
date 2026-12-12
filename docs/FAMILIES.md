@@ -85,6 +85,7 @@ Reference documents for the detail behind these tables:
 | Transport | MOST, instance 0x00; type 4, then type 1; **no type 0** (it answers ErrorAck 0x41) | emu, ref |
 | Displays | cluster 368x480; HUD 480x240 when fitted | emu |
 | Polygons | kinds 2 and 3 only; 10 points per record on the control channel, 40 in a batch | emu |
+| GUIDANCE box | (35,15)–(85,65) in a 120x72 buffer (ImageGetSize is refused, so it is never measured; the buffer size is a type-4 answer of the same cluster in a Supra report; the 6WA box drew the arrow too large and cut off on a car, 2026-12-12; 1.5.x's MINI box, issue #41) | car, ref |
 | Quirk | a filled polygon whose first point lies on a straight upward edge stops the display for good: drop straight-line points before sending | emu |
 | Bitmap format | C05 format 0x83 (16-bit RLE), sent as type-4 batch records (on the control channel only segment 1 is taken, the rest answer 0x40); red and blue show swapped: sent blue first | emu |
 | Bitmap surface | junction view 0x13 of frame 3 (TopFrame3 0x10): shows after SetVisibility 0x10 and 0x13 and SwitchVisibility hide 0x14 show 0x13 (nbtevo-carplay-advanced docs/in-car-runbook.md 1b, 2026-11-30) | emu |

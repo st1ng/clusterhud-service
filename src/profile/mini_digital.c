@@ -36,10 +36,10 @@ const struct chs_profile chs_profile_mini_digital = {
           .poly_flags = CHS_POLY_FILLED | CHS_POLY_OUTLINE, /* Polygons: kinds 2 and 3 only (filled: see quirk) */
           .poly_points_batch = 40,       /* Common: 40 points in a batch */
           .poly_points_ctrl = 10,        /* Common: mini-digital 10 points per record on the control channel */
-          /* no GUIDANCE box or buffer in FAMILIES.md: the documented guess (profile_internal.h) until measured */
-          .box = CHS_PROFILE_GUESS_BOX,
-          .buf_w = CHS_PROFILE_GUESS_BUF_W, .buf_h = CHS_PROFILE_GUESS_BUF_H,
-          .src = CHS_SRC_GUESSED,
+          /* GUIDANCE box (35,15)-(85,65) in a 120x72 buffer: the unit refuses ImageGetSize, so nothing is measured; the 6WA guess
+           * (100x100 at (70,20)) drew the arrow too large and cut off on the car (2026-12-12) */
+          .box = CHS_PROFILE_BOX(35, 15, 85, 65),
+          .buf_w = 120, .buf_h = 72,
         },
         /* SIDE and MAP use frame 3 (TopFrame3 0x10) and its junction view 0x13: they exclude each other. */
         [CHS_AREA_SIDE] = {

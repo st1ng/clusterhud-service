@@ -236,7 +236,8 @@ static void test_colours(void) {
     const struct chs_profile_display *c = &dg->display[CHS_DISPLAY_CLUSTER];
     CHECK(c->colours == 12 && c->palette_day[5] == 0x64F000 && c->palette_night[5] == 0x64F000, "mini-digital one map, 5 green");
     chs_profile_area_info(dg, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
-    CHECK(ai.source == CHS_SRC_GUESSED && ai.width == 170 && ai.height == 120, "mini-digital drawing size guessed");
+    CHECK(ai.source == CHS_SRC_PROFILE && ai.width == 120 && ai.height == 72, "mini-digital drawing size 120x72 from the profile");
+    CHECK(ai.arrow.x == 35 && ai.arrow.y == 15 && ai.arrow.w == 50 && ai.arrow.h == 50, "mini-digital arrow box (35,15)-(85,65)");
     CHECK(ai.poly_flags == (CHS_POLY_FILLED | CHS_POLY_OUTLINE) && ai.poly_points == 40, "mini-digital kinds 2 and 3, 40 a batch");
     /* the map: C05 0x83 into junction view 0x13 of frame 3 (TopFrame3), 356x144, 60000 bytes at most */
     CHECK((c->area[CHS_AREA_MAP].kinds & CHS_KIND_BITMAP) && c->area[CHS_AREA_MAP].bmp.surface == 0x13 &&
