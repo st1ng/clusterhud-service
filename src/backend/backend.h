@@ -14,17 +14,24 @@
 /* ---- family profile: data only, generated from docs/FAMILIES.md --------- */
 
 struct chs_profile_bitmap {
-  uint8_t  supported, native_format, colours, transparency;
+  uint8_t  supported, native_format, colours, transparency; /* colours: a cut for pictures whose client asks none, 0 = none
+                                                              * (every profile since 0.5.9: chs_bitmap.colours decides, pref
+                                                              * bmp_colours overrides both) */
   uint8_t  replaces, most_tx, slots, nominal_covers;
-  uint8_t  extended_covers, c05_format, reserved[2];
+  uint8_t  extended_covers, c05_format;
+  uint16_t rgb_bits;           /* format 0x81: bits kept of each channel, 0xRGB (0x444 = 4096 colours), when no count is asked;
+                                * 0 = all 8 (the switch bmp_bits overrides it) */
   uint32_t surface;            /* MOST handle or SOME/IP resource the picture goes to, 0 = learnt */
   struct chs_box nominal;
   int16_t  x_min, y_min, x_max, y_max;
   struct chs_box extended;
   uint32_t max_segment_bytes, max_picture_bytes;
   uint32_t max_segment_ctrl_bytes; /* per call when bitmaps fall back to the control channel, 0 = same */
+  uint32_t max_segment_high_bytes; /* per C05 call on MOST High (types 1..3), 0 = 2002, at most MOST_SEG_HIGH_MAX (57344) */
   uint16_t video_w, video_h;
-  uint8_t  video, video_codecs, video_decode, reserved3;
+  uint8_t  video, video_codecs, video_decode;
+  uint8_t  smooth;             /* format 0x81 with a fixed cut: Lee's sigma filter before it, stray pixels joined after (0.5.12;
+                                * render/c05.c); 0 = off (the switch bmp_smooth overrides it) */
 };
 
 struct chs_profile_area {
@@ -87,9 +94,12 @@ struct chs_profile {
 #define CHS_QUIRK_BATCH_NO_C05     0x0004u /* 0x300 batch refuses C05: bitmaps go type 1 or control channel */
 #define CHS_QUIRK_DOUBLE_ANSWER    0x0008u /* every SOME/IP request is answered twice (Supra) */
 #define CHS_QUIRK_KIND2_GREY       0x0010u /* polygon kind 2 is always grey: use kind 3 (6WB) */
-#define CHS_QUIRK_NEEDS_SETVIS     0x0020u /* SetVisibility as well as the buffer swap (6WB) */
+/* 0x0020 was CHS_QUIRK_NEEDS_SETVIS (6WB, SetVisibility as well as the buffer swap): removed in 0.5.11, the swap shows the plane */
 #define CHS_QUIRK_NO_BAR           0x0040u /* distance bar accepted but shows nothing (F54) */
 #define CHS_QUIRK_TEXT_FIRST       0x0080u /* frames 11-13 layout */
+#define CHS_QUIRK_C05_BGR          0x0100u /* C05 0x83 pictures show red and blue swapped: sent blue first (MINI digital) */
+#define CHS_QUIRK_FRAMES_EXCL      0x0400u /* the guidance frame and the junction view (MAP) never show together: the map wins while up (MINI digital) */
+#define CHS_QUIRK_KOMBI_NAV        0x0200u /* the cluster shows pictures only with its navigation view selected: E0/0 702 Set 0x0400 first (MINI digital) */
 
 const struct chs_profile *chs_profile_find(const char *family); /* NULL if unknown */
 const struct chs_profile *chs_profile_generic(uint8_t transport);
@@ -112,7 +122,8 @@ struct chs_env {
 #define CHS_CHG_PROBE   0x08u /* a measured bitmap figure came in */
 
 /* A decoded or app-supplied picture, always ARGB8888 rows top to bottom. */
-struct chs_picture { int16_t x, y; uint16_t w, h; uint32_t stride; const uint32_t *argb; uint8_t flags, slot; };
+/* colours: the client's chs_bitmap.colours, 2..255 = cut to that many before coding, 0 / 1 = as given */
+struct chs_picture { int16_t x, y; uint16_t w, h; uint32_t stride; const uint32_t *argb; uint8_t flags, slot, colours; };
 
 /* A MOST message another process saw (CHS_M_SEEN, docs/PROTOCOL.md "Factory signs"): addresses, FBlock, instance, function,
  * op, the first n bytes of its data, the whole data's length and its FNV-1a hash. */

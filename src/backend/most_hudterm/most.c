@@ -7,7 +7,8 @@
  * (looks - fill, blink, colours, outlines - are the apps' settings). Read at open (env.pref); the first two are docs/ARCHITECTURE.md's,
  * the hud_* ones carried over from nbtevo-carplay-advanced 1.5.2 with the same names and values:
  *   family            the family by name (a profile of src/profile), no detection
- *   most_tx           0, 1 or 4: that transmission type always, no probation and no fallback
+ *   most_tx           0..4: that transmission type always, no probation and no fallback (2 and 3: the other MOST High types of
+ *                     the head unit's DSI, sent like 1 but with their own number; for car tests)
  *   hud_comma         set: a comma in the distance stays a comma (else a point)
  *   hud_points        "<n>", 3..98: at most n points per polygon instead of the profile's figure (test switch; reported in area_info)
  *   hud_hide          "<handle> ...": up to 8 handles hidden with every picture (an F30 6WB's own bar 0x15 0x16)
@@ -281,23 +282,69 @@ void most_set_profile(struct most_ctx *c, const struct chs_profile *p, uint8_t s
 static void read_prefs(struct most_ctx *c)
 {
   char w[24];
-  uint32_t v[2];
+  uint32_t v[3];
   int i;
   c->pref_tx = -1;
-  if (!most_pref_word(c, "most_tx", w, sizeof w) && (w[0] == '0' || w[0] == '1' || w[0] == '4') && !w[1]) {
+  if (!most_pref_word(c, "most_tx", w, sizeof w) && w[0] >= '0' && w[0] <= '4' && !w[1]) {
     c->pref_tx = (int8_t)(w[0] - '0');
     most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
   }
+  /* most_mix (on by default): on MOST High only the bitmap goes MOST High, the small calls on the control channel, as the BMW
+   * navigation and Wayglass send them (2026-12-10: arrows seconds late with everything on type 1 while driving); most_mix 0:
+   * every call with the MOST High type (2026-12-09 parked, type 1 redrew the guidance in 480 ms against type 0's 1200 ms) */
+  c->tx_mix = (uint8_t)!(most_pref_word(c, "most_mix", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
+  if (!c->tx_mix) most_log(c, 1, "most: every call with the MOST High type (switch most_mix 0)");
   c->sel_poll = (uint8_t)(most_pref_word(c, "hud_sel_poll", w, sizeof w) == 0);
+  c->knav_off = (uint8_t)(most_pref_word(c, "kombi_nav", w, sizeof w) == 0 && w[0] == '0');
+  if (c->knav_off) most_log(c, 0, "most: switch kombi_nav 0: the cluster's navigation view is not selected before pictures");
   c->pref_col = 0;
   if (most_pref_num(c, "bmp_colours", v, 1) == 1 && v[0] >= 1 && v[0] <= 255) { /* 1: no cut, all 32768 colours of RGB555 */
     c->pref_col = (uint8_t)v[0];
     most_log(c, 1, "most: bitmaps in %u colours (switch bmp_colours; 1 = no cut)", (unsigned)c->pref_col);
   }
+  /* bmp_bits "R G B" (each 1..8): the bits a 32-bit (0x81, 6WB) picture keeps of each channel when no colour count cuts it; "8 8 8"
+   * sends every colour (the profile's: 6WB 4 4 4, 4096 colours) */
+  c->pref_bits = 0;
+  if (most_pref_num(c, "bmp_bits", v, 3) == 3 && v[0] >= 1 && v[0] <= 8 && v[1] >= 1 && v[1] <= 8 && v[2] >= 1 && v[2] <= 8) {
+    c->pref_bits = (uint16_t)(v[0] << 8 | v[1] << 4 | v[2]);
+    most_log(c, 1, "most: 32-bit bitmaps with %u %u %u bits a channel (switch bmp_bits)", (unsigned)v[0], (unsigned)v[1], (unsigned)v[2]);
+  }
+  /* bmp_smooth 0 / 1: the 0x81 picture's smoothing before its cut off / on, whatever the profile says (0.5.12) */
+  c->pref_smooth = 0;
+  if (most_pref_word(c, "bmp_smooth", w, sizeof w) == 0 && (w[0] == '0' || w[0] == '1') && !w[1]) {
+    c->pref_smooth = (uint8_t)(w[0] == '1' ? 2 : 1);
+    most_log(c, 1, "most: 32-bit bitmaps smoothed before the cut: %s (switch bmp_smooth)", w[0] == '1' ? "on" : "off");
+  }
+  /* on by default since 0.5.2 (F54 2026-12-11: ~110 ms a picture instead of ~200, drawn cleanly); bmp_b2b 0 waits for the clear's
+   * answer as before */
+  c->pref_b2b = (uint8_t)!(most_pref_word(c, "bmp_b2b", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
+  if (!c->pref_b2b) most_log(c, 1, "most: a bitmap's clear answered before its picture (switch bmp_b2b 0)");
+  /* batch_tx1 (test switch, untested in a car; nbtevo-carplay-advanced issue #46 branch, its hud_tx 1): type 4 batches go as our own
+   * 0x300 block in one type 1 message, without the J5's batching and its timer (link_dsi.c) */
+  c->link->batch_tx1 = (uint8_t)(most_pref_word(c, "batch_tx1", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->link->batch_tx1) most_log(c, 1, "most: type 4 batches as our own 0x300 blocks, transmission type 1 (switch batch_tx1)");
+  /* tester switch: a C05 replaces the slot's whole picture (HMIEmu 2026-12-11: MINI digital, 6WA, 6WB, 200 in a row without a
+   * clear), so after the first picture the RemoveAll is left out: one call per picture instead of two */
+  c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->pref_noclear) most_log(c, 1, "most: no clear before a bitmap once its slot shows one (switch bmp_noclear)");
+  c->pref_bmp_tx4 = (uint8_t)(most_pref_word(c, "bmp_tx", w, sizeof w) == 0 && w[0] == '4' && !w[1]);
+  if (c->pref_bmp_tx4) most_log(c, 1, "most: bitmaps in the type 4 batches, not type 1 (switch bmp_tx 4)");
   c->pref_seg = 0;
-  if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= 32000) {
+  if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= MOST_SEG_HIGH_MAX) {
     c->pref_seg = (uint16_t)v[0];
     most_log(c, 1, "most: bitmap segments of %u bytes on type 1 (switch bmp_seg)", (unsigned)c->pref_seg);
+  }
+  c->pref_seg_max = 0;
+  if (most_pref_num(c, "bmp_seg_max", v, 1) == 1 && v[0] >= MOST_SEG_MAX_MIN && v[0] <= MOST_SEG_HIGH_MAX) {
+    c->pref_seg_max = (uint16_t)v[0];
+    most_log(c, 1, "most: bitmap segments of at most %u bytes (switch bmp_seg_max)", (unsigned)c->pref_seg_max);
+  }
+  /* call_wait (tester option "Wait time"): the next single call goes when the answer comes or after this many ms, whichever is first
+   * (default: the profile's pace_ms, 100 ms everywhere); the F54 answers a C05 in about 100 ms (2026-12-11) */
+  c->pref_wait = 0;
+  if (most_pref_num(c, "call_wait", v, 1) == 1 && v[0] >= 1 && v[0] <= 1000) {
+    c->pref_wait = (uint16_t)v[0];
+    most_log(c, 1, "most: single calls %u ms apart at most, answered or not (switch call_wait)", (unsigned)c->pref_wait);
   }
   /* hud_fill, hud_blink, hud_colour, hud_outline, hud_convex and hud_box of 1.5.2 are about looks: the apps' settings now */
   c->comma = (uint8_t)(most_pref_word(c, "hud_comma", w, sizeof w) == 0);
@@ -393,8 +440,14 @@ static void most_tick(void *ctx)
     most_log(c, 1, "most: MOST client registered, device %04x", c->link->self);
   }
   if (c->link->registry && (c->term[0].host != c->link->host_of[0] || c->term[1].host != c->link->host_of[1])) {
+    uint16_t was[2];
+    was[0] = c->term[0].host;
+    was[1] = c->term[1].host;
     most_log(c, 1, "most: registry: 82/00 at %04x, 82/02 at %04x", c->link->host_of[0], c->link->host_of[1]);
     most_bind_terms(c);
+    /* a terminal at another device, or back: its picture buffer's size is asked again (a new series, PR #37) */
+    for (i = 0; i < 2; i++)
+      if (c->term[i].host && c->term[i].host != was[i] && c->term[i].map_known) c->term[i].measure_due = 1;
     most_changed(c, CHS_CHG_CAPS);
   }
   for (round = 0; round < 8; round++) {
@@ -410,6 +463,19 @@ static void most_tick(void *ctx)
       term_pump(c, &c->term[i]);
     }
     if (!n) break;
+  }
+  /* call_wait below the core's tick: the waits run here, at most 40 ms a tick, so 10 or 20 ms really are 10 or 20 ms */
+  if (c->pref_wait && c->pref_wait < 50) {
+    uint32_t t0 = most_now(c);
+    for (round = 0; round < 16; round++) {
+      int left = -1, l;
+      for (i = 0; i < 2; i++)
+        if ((l = term_wait_left(c, &c->term[i])) >= 0 && (left < 0 || l < left)) left = l;
+      if (left < 0 || chs_since(most_now(c), t0) + left > 40) break;
+      if (left > 0) usleep((unsigned)left * 1000u);
+      while (c->link->poll(c->link, &rx)) term_on_rx(c, &rx);
+      for (i = 0; i < 2; i++) term_pump(c, &c->term[i]);
+    }
   }
   if (c->pending_chg && c->env.changed) {
     uint32_t w = c->pending_chg;
@@ -509,6 +575,29 @@ static int most_area_info(void *ctx, uint8_t d, uint8_t a, struct chs_area_info 
   return CHS_OK;
 }
 
+/* the colour count of a picture's median cut, the same rule for 0x81 and 0x83 pictures (0x81 had none up to 0.5.10) */
+uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b, const struct chs_picture *p)
+{
+  if (c->pref_col) return c->pref_col == 1 ? 0 : c->pref_col;
+  if (!p) return 0;
+  if (p->colours) return p->colours == 1 ? 0 : p->colours;
+  return b->colours;
+}
+
+/* a 0x81 picture's fixed cut (bits kept a channel, 0xRGB) when no count cuts it: the switch bmp_bits, else the profile's */
+uint16_t most_bmp_bits(const struct most_ctx *c, const struct chs_profile_bitmap *b)
+{
+  if (b->c05_format != 0x81) return 0;
+  return c->pref_bits ? (c->pref_bits == 0x888 ? 0 : c->pref_bits) : b->rgb_bits;
+}
+
+/* whether a 0x81 picture is smoothed before its fixed cut: the switch bmp_smooth, else the profile's */
+uint8_t most_bmp_smooth(const struct most_ctx *c, const struct chs_profile_bitmap *b)
+{
+  if (b->c05_format != 0x81) return 0;
+  return c->pref_smooth ? (uint8_t)(c->pref_smooth == 2) : b->smooth;
+}
+
 static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, struct chs_bitmap_info *out)
 {
   uint8_t tx;
@@ -518,7 +607,7 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   out->supported = 1;
   out->source = CHS_SRC_PROFILE;
   out->native_format = b->native_format;
-  out->colours = b->colours;
+  out->colours = most_bmp_colours(c, b, 0);
   out->transparency = b->transparency;
   out->replaces = b->replaces;
   out->slots = b->slots;
@@ -552,7 +641,7 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
     uint32_t calls, ms;
     est = (uint32_t)out->nominal.w * out->nominal.h * (b->c05_format == 0x81 ? 4u : 2u) / 4u;
     calls = seg ? chs_udiv(est + seg - 1, seg) + 4 : 0;
-    ms = tx == 1 ? calls * 40 : term_tx(c, t) == 4 ? calls * 50 : calls * 110;
+    ms = MOST_TX_HIGH(tx) ? calls * 40 : term_tx(c, t) == 4 ? calls * 50 : calls * 110;
     out->calls_per_picture = (uint16_t)(calls > 65535 ? 65535 : calls);
     out->ms_per_picture = (uint16_t)(ms > 65535 ? 65535 : ms);
   }

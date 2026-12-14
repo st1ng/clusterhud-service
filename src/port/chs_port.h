@@ -12,6 +12,8 @@
  *   [C] constant from the QNX 6.5 headers' public documentation, confirmed by behaviour on the car, not by reading a file of
  *       this project (the value worked in nbtevo-carplay-advanced 1.5.x).
  *   [U] unverified: QNX 6.5 header value / libc export written from memory. Listed in the package report; a risk on the unit.
+ *   [I] the same value or layout at a call site of iDriveDeck's qcc-built libShiftDeck.so (its release package, launch() in
+ *       diagnostic_worker.h, disassembled): built with the QNX 6.5 headers, and that plugin runs in cars.
  *   [F] firmware: the head unit's own programs pass this number for this name (their error or log strings name the property
  *       next to the call; binary of the mini-f54 IDEmu environment's istep tree + address, disassembled), and it is the value
  *       of the public QNX 6.5 SP1 screen.h documentation. Seen in the unit's code, not yet in a call of ours on a car.
@@ -285,7 +287,7 @@ static inline long chs_lseek(int fd, long off, int whence) { return lseek(fd, of
 /* open flags */
 #define O_RDONLY   0x0000 /* [V] open(path, 0): hud.h:650, reboot.c */
 #define O_WRONLY   0x0001 /* [V] 0x109 = O_WRONLY|O_CREAT|O_APPEND: pinch.c:69 */
-#define O_RDWR     0x0002 /* [U] POSIX value, no verified use */
+#define O_RDWR     0x0002 /* [I] launch() opens /dev/null with flag 2 */
 #define O_APPEND   0x0008 /* [V] pinch.c:69 (0x109) */
 #define O_NONBLOCK 0x0080 /* [C] QNX 6.5 <fcntl.h> value, seen working on the car in nbtevo-carplay-advanced 1.5.x */
 #define O_CREAT    0x0100 /* [V] pinch.c:69, rghook.c:526 (0x101) */
@@ -320,6 +322,23 @@ extern void *dlsym(void *, const char *);
 /* ---- starting a process [V] spawnle (rghook.c:1355, 1373): P_NOWAITO = 3 */
 extern int spawnle(int, const char *, const char *, ...);
 #define P_NOWAITO 3 /* [V] rghook.c:1373 */
+/* spawn() with an explicit descriptor map: the child gets only the descriptors named (QNX spawn(): with fd_count > 0 nothing
+ * else is inherited), the way iDriveDeck's plugin starts its workers [I]. spawn, sigemptyset, sigfillset and waitpid are
+ * imports of that plugin and exports of the unit's libc.so.3. */
+typedef struct { long bits[2]; } chs_sigset_t;  /* [I] 8 bytes: sigmask at +8, sigdefault at +16 of struct inheritance */
+struct chs_inheritance {                       /* [I] launch() clears 88 bytes; flags at +0 */
+  unsigned long flags;
+  int pgroup;
+  chs_sigset_t sigmask;
+  chs_sigset_t sigdefault;
+  char rest[64];
+};
+#define CHS_SPAWN_SIGMASK_SIGDEF 6u /* [I] SPAWN_SETSIGMASK | SPAWN_SETSIGDEF as launch() stores them */
+extern int spawn(const char *, int, const int *, const struct chs_inheritance *, char *const *, char *const *);
+extern int sigemptyset(chs_sigset_t *);
+extern int sigfillset(chs_sigset_t *);
+extern int waitpid(int, int *, int);
+#define WNOHANG 0x0040 /* [I] waitpid(child, 0, 64) */
 
 /* ---- sockets. The functions are NOT in libc.so.3 but in libsocket.so.3: looked up with dlsym ---- */
 #define CHS_LIBSOCKET "libsocket.so.3" /* [C] QNX 6.5 library name, seen working on the car in nbtevo-carplay-advanced 1.5.x */
@@ -378,12 +397,14 @@ static inline void chs_shared(const char *path, unsigned mode) { (void)path; (vo
 #define SCREEN_PROPERTY_BUFFER_SIZE     5  /* [F] LMS 0x12550c, 0x1292b0 (named); EVA 0x1389ec (named error) */
 #define SCREEN_PROPERTY_DISPLAY        11  /* [F] LMS 0x129394 "screen_set_window_property_pv( win, SCREEN_PROPERTY_DISPLAY,
                                             * (void **)&dpy )"; EVA 0x1386d0 (named error): the value is a pointer to the handle */
+#define SCREEN_PROPERTY_GLOBAL_ALPHA   16  /* [F] LMS sets it on the windows it manages (named in its log strings); 0..255 */
 #define SCREEN_PROPERTY_FORMAT         14  /* [F] EVA 0x138718 (named error), SW 0xbd74 (named error), DT 0x103120 */
 #define SCREEN_PROPERTY_ID_STRING      20  /* [F] LMS 0x125264 (named), EVA 0x138740 (named error), DT 0x103148: (win, 20, len, str) */
 #define SCREEN_PROPERTY_POINTER        34  /* [F] EVA 0x138b20 (named error), dev-videocapture 0x104f64 "Error: SCREEN_PROPERTY_POINTER" */
 #define SCREEN_PROPERTY_POSITION       35  /* [F] LMS 0x125f04 (named), DT 0x103104 */
 #define SCREEN_PROPERTY_RENDER_BUFFERS 37  /* [F] EVA 0x138a2c (named error), DT 0x102404 (the buffer it then posts) */
 #define SCREEN_PROPERTY_SIZE           40  /* [F] LMS 0x12614c, 0x129474 (named); DT 0x101f2c on a display: its width, height */
+#define SCREEN_PROPERTY_SOURCE_SIZE    42  /* [F] LMS reads and sets it on every window it manages (named in its log strings, with SOURCE_POSITION 41) */
 #define SCREEN_PROPERTY_STRIDE         44  /* [F] EVA 0x138a70 (named error); LMS 0x124ab8 after POINTER */
 #define SCREEN_PROPERTY_TRANSPARENCY   46  /* [F] SW 0xaf70, 0xaf94 (named error), dev-videocapture 0x105238 */
 #define SCREEN_PROPERTY_USAGE          48  /* [F] EVA 0x1386f8 (named error), DT 0x1030b8 */
@@ -392,9 +413,11 @@ static inline void chs_shared(const char *path, unsigned mode) { (void)path; (vo
 #define SCREEN_PROPERTY_DISPLAY_COUNT  59  /* [F] LMS 0x12adfc (named), EVA 0x138684 (named error), DT 0x101efc */
 #define SCREEN_PROPERTY_DISPLAYS       60  /* [F] LMS 0x12ae30 (named), EVA 0x1386b8 (named error), DT 0x101f1c: fills an array
                                             * of DISPLAY_COUNT handles */
+#define SCREEN_FORMAT_RGBA8888          8  /* [F] DT / LMS pass 8; the head unit's navigation video window is RGBA too (reference) */
 #define SCREEN_FORMAT_RGBX8888          9  /* [F] SW 0xbd74 (FORMAT 9, named error); bin/screen's format-name table lists
                                             * BYTE..AYUV in the header's order, RGBX8888 9th; graphics-*.conf: display 2 takes
                                             * "rgba8888 rgbx8888 nv12". RGBA8888 = 8 is what DT/LMS pass. */
+#define SCREEN_TRANSPARENCY_SOURCE      0  /* a new window's own value; the one the head unit's navigation video window keeps (reference) */
 #define SCREEN_TRANSPARENCY_NONE        4  /* [F] SW 0xaf70 and dev-videocapture 0x105238 pass 4 (header: 4 = NONE, source
                                             * pixels replace the destination; 3 would be SOURCE_OVER blending) */
 #define SCREEN_USAGE_READ          (1 << 1) /* [F] DT 0x1030b8: a window with usage 0xE = READ|WRITE|NATIVE; EVA logs

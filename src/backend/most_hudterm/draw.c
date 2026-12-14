@@ -274,7 +274,7 @@ static uint16_t other_buf(const struct most_term *t, uint16_t b) { return b == t
 
 /* AddPolygon kinds: 3 filled in the fill colour (0x21B), 2 a closed line in the line colour (0x218) and the line width (0x219). A
  * profile with CHS_POLY_OUTLINE lets outlines through (mini-digital: kinds 2 and 3; bmw-6wb, where kind 2 is always grey 9C9C9C,
- * CHS_QUIRK_KIND2_GREY: the colour is ignored there). The width is 1.5.1's for the 6WB's outlines (JayJay: 6 looks right, 0x16 far
+ * CHS_QUIRK_KIND2_GREY: the colour is ignored there, so no 0x218 is sent). The width is 1.5.1's for the 6WB's outlines (JayJay: 6 looks right, 0x16 far
  * too thick); a picture without outlines keeps 1.5.2's width 0 and sends no line colour. */
 #define KIND_FILLED 3
 #define KIND_LINE 2
@@ -410,7 +410,8 @@ static void draw_picture(struct most_ctx *c, struct most_term *t, uint16_t buf, 
     unsigned k = p->n, first = p->first, line = !(p->flags & CHS_DRAW_FILLED), close;
     uint8_t col = colour_of(c, pd, p);
     if (k < 3 || k > 98 || first + k > dr->n_pt) continue;
-    if (line && col != lcur) {
+    if (line && col != lcur && !(c->prof->quirks & CHS_QUIRK_KIND2_GREY)) { /* KIND2_GREY (6WB): kind 2 is always grey, the line
+                                                                               * colour would change nothing: not sent (0.5.11) */
       lcur = col;
       call_hb(c, t, F_LINECOLOR, buf, col);
     } else if (!line && col != cur) {
@@ -432,15 +433,13 @@ static void draw_picture(struct most_ctx *c, struct most_term *t, uint16_t buf, 
   }
 }
 
-/* The buffer now shown: SwitchVisibility, as the navigation does; on a 6WB also SetVisibility of both planes (1.3.2), as
- * nbt-android-auto's car-verified 6WB sender does (it shows 0x1F with 204 and hides 0x20 itself, and never relies on the swap). */
+/* The buffer now shown: SwitchVisibility [hide][show], as the navigation does on every family. Up to 0.5.10 a 6WB also got
+ * SetVisibility 1 / 0 of both planes after it (nbtevo-carplay-advanced 1.3.2, a precaution copied from nbt-android-auto's sender,
+ * which draws with SetVisibility alone and never sends the swap): nothing showed the 6WB needed both, and it cost two calls a
+ * picture, four with the HUD copy. */
 static void show_buf(struct most_ctx *c, struct most_term *t, uint16_t old, uint16_t now)
 {
   switch_vis(c, t, old, now);
-  if (c->prof->quirks & CHS_QUIRK_NEEDS_SETVIS) {
-    call_hb(c, t, F_SETVIS, now, 1);
-    call_hb(c, t, F_SETVIS, old, 0);
-  }
 }
 
 /* PR #39: the compact HUD's native bars overlay the speed when no navigation set-up supplies their handles (an F30 6WB with a
@@ -458,19 +457,45 @@ static const uint16_t *text_handle(struct most_term *t, unsigned k)
   return k == 0 ? &t->map.street : k == 1 ? &t->map.dist : &t->map.unit;
 }
 
-/* The distance bar: PotentiometerSetValue 0x227 [handle][i32 value][02] (docs FAMILIES bmw-6wb, JayJay's 6WB sender), shown with
- * 204; hidden with 204 when the drawing has no bar. Only on a change, or with a whole picture. */
-static void set_bar(struct most_ctx *c, struct most_term *t, const struct chs_drawing *in, int full)
+/* 1 while one of the terminal's bitmap areas shows a picture or one is going out: the bar stays hidden then */
+static int bmp_up(const struct most_term *t)
+{
+  unsigned a;
+  for (a = 0; a < CHS_AREAS; a++)
+    if (t->bmp_shown[a]) return 1;
+  return t->bs.active == 1;
+}
+
+/* The bar hidden with one call, unless it is known hidden already (last_bar -1). */
+static void bar_off(struct most_ctx *c, struct most_term *t)
 {
   uint16_t bh = most_bar_handle(c, t);
-  if (!bh) {
+  if (bh && t->last_bar != -1) call_hb(c, t, F_SETVIS, bh, 0);
+  t->last_bar = -1;
+}
+
+/* The distance bar: PotentiometerSetValue 0x227 [handle][i32 value][02] (docs FAMILIES bmw-6wb, JayJay's 6WB sender), shown with
+ * 204; hidden with 204 when the drawing has no bar or a bitmap is up. Sent only when it changes (0.5.11; up to 0.5.10 the value and
+ * its 204 went again with every whole picture): last_bar is the value sent, -1 hidden, -2 not known (a new terminal, after a
+ * forget), where the first drawing sends what it wants once. The frame's own bar of a unit that shows no value of ours, and the
+ * compact HUD's bars, are hidden once in the same way (bars_hid). */
+static void set_bar(struct most_ctx *c, struct most_term *t, const struct chs_drawing *in)
+{
+  uint16_t bh = most_bar_handle(c, t);
+  int want = in->bar != CHS_DRAW_NO_BAR && !bmp_up(t);
+  if (!t->bars_hid) {
     /* The frame's distance bar (its handle known from the set-up) on a unit that shows no value of ours: it would show whatever the
      * cluster has (an F30 6WB showed a bar over the speed, PR #13): hidden. */
-    if (full && t->map.bar) call_hb(c, t, F_SETVIS, t->map.bar, 0);
-    return;
+    if (!bh && t->map.bar) call_hb(c, t, F_SETVIS, t->map.bar, 0);
+    if (compact_bars(c, t)) {
+      call_hb(c, t, F_SETVIS, 0x15, 0);
+      call_hb(c, t, F_SETVIS, 0x16, 0);
+    }
+    t->bars_hid = 1;
   }
-  if (in->bar != CHS_DRAW_NO_BAR) {
-    if (full || t->last_bar != in->bar) {
+  if (!bh) return;
+  if (want) {
+    if (t->last_bar != in->bar) {
       uint8_t d[7];
       be16(d, bh);
       d[2] = d[3] = d[4] = 0;
@@ -478,11 +503,10 @@ static void set_bar(struct most_ctx *c, struct most_term *t, const struct chs_dr
       d[6] = 2;
       term_call(c, t, F_BARVALUE, d, 7, MOST_TX_TERM, 0);
     }
-    if (full || t->last_bar < 0) call_hb(c, t, F_SETVIS, bh, 1);
+    if (t->last_bar < 0) call_hb(c, t, F_SETVIS, bh, 1);
     t->last_bar = in->bar;
-  } else if (full || t->last_bar >= 0) {
-    call_hb(c, t, F_SETVIS, bh, 0);
-    t->last_bar = -1;
+  } else {
+    bar_off(c, t);
   }
 }
 
@@ -507,14 +531,32 @@ static void draw_full(struct most_ctx *c, struct most_term *t, const struct chs_
     chs_scopy(t->last_text[i], s, sizeof t->last_text[i]);
   }
   call_hb(c, t, F_SETVIS, t->map.frame, 1);
-  if (compact_bars(c, t)) {
-    call_hb(c, t, F_SETVIS, 0x15, 0);
-    call_hb(c, t, F_SETVIS, 0x16, 0);
-  }
-  set_bar(c, t, in, 1);
+  set_bar(c, t, in);
   for (i = 0; i < t->n_hide; i++) call_hb(c, t, F_SETVIS, t->hide[i], 0);
   t->shown = 1;
   t->dirty = 1;
+}
+
+/* CHS_QUIRK_FRAMES_EXCL (MINI digital): the guidance frame (TopFrame 1) and frame 3 with the junction view are top frames that
+ * exclude each other. Both shown, they took turns on a car's cluster (2026-12-12: the CarPlay map in the junction view blinked
+ * off and on at its picture rate while the arrow was drawn; the plugin's sample video, which hides frame 1, blinked only before
+ * its first SetVisibility). While a MAP picture is up the guidance frame is hidden and not drawn; the kept drawing comes back
+ * when the map goes. */
+static int map_holds_frames(const struct most_ctx *c, const struct most_term *t)
+{
+  return c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL) && t->bmp_shown[CHS_AREA_MAP];
+}
+
+static void guidance_frame_off(struct most_ctx *c, struct most_term *t)
+{
+  if (!t->shown) return;
+  call_hb(c, t, F_SETVIS, t->map.frame, 0);
+  t->shown = 0;
+  t->fresh = 1;
+  t->last_key = 0xFFFFFFFFu;
+  t->last_text[0][0] = t->last_text[1][0] = t->last_text[2][0] = 1;
+  t->last_text[0][1] = t->last_text[1][1] = t->last_text[2][1] = 0;
+  most_log(c, 1, "most: 82/%02x guidance frame hidden: the map holds the cluster's top frame", t->inst);
 }
 
 /* The kept GUIDANCE drawing onto the terminal: fitted again (the transmission type may have changed its limits), the whole picture
@@ -528,6 +570,11 @@ static int draw_apply(struct most_ctx *c, struct most_term *t, int force)
   uint32_t key;
   int r;
   unsigned i;
+  if (map_holds_frames(c, t)) {
+    guidance_frame_off(c, t);
+    term_end_group(t);
+    return CHS_OK; /* kept: drawn again when the map goes (draw_bitmap_clear) */
+  }
   fit_of(c, t, &f);
   if (in->n_poly) {
     r = chs_fit_drawing(in, &f, dr);
@@ -551,7 +598,7 @@ static int draw_apply(struct most_ctx *c, struct most_term *t, int force)
       set_text(c, t, *text_handle(t, i), s);
       chs_scopy(t->last_text[i], s, sizeof t->last_text[i]);
     }
-    set_bar(c, t, in, 0);
+    set_bar(c, t, in);
   }
   term_end_group(t);
   t->last_key = key;
@@ -574,7 +621,7 @@ void draw_clear(struct most_ctx *c, struct most_term *t)
   set_text(c, t, t->map.dist, "");
   set_text(c, t, t->map.unit, "");
   call_hb(c, t, F_SETVIS, t->map.street, 0);
-  if (bh && t->last_bar >= 0) call_hb(c, t, F_SETVIS, bh, 0);
+  if (bh && t->last_bar != -1) call_hb(c, t, F_SETVIS, bh, 0);
   term_end_group(t);
   t->shown = 0;
   t->fresh = 1;
@@ -594,7 +641,8 @@ void draw_forget(struct most_ctx *c, struct most_term *t)
   t->shown = 0;
   t->fresh = 1;
   t->last_key = 0xFFFFFFFFu;
-  t->last_bar = -1;
+  t->last_bar = -2; /* not known: what BMW's navigation left */
+  t->bars_hid = 0;
   t->side_shown = 0;
   t->last_text[0][0] = t->last_text[1][0] = t->last_text[2][0] = 1; /* not known: sent with the next picture */
   t->last_text[0][1] = t->last_text[1][1] = t->last_text[2][1] = 0;
@@ -691,7 +739,8 @@ int draw_busy(struct most_ctx *c, struct most_term *t, uint8_t area)
  * (MINI: about 100 ms a call, car), 110 ms without a figure (the MINI's bitmap: about 2 s for 18 calls). */
 uint16_t draw_refresh_ms(struct most_ctx *c, struct most_term *t, uint8_t area)
 {
-  return chs_profile_refresh_ms(most_pd(c, t), area, term_tx(c, t), t->pace_ms); /* shared with the null back end */
+  /* a drawing of calls goes with the type of its calls (most_mix: type 0 while the terminal is on MOST High) */
+  return chs_profile_refresh_ms(most_pd(c, t), area, term_call_tx(c, t, term_tx(c, t), 0), t->pace_ms); /* shared with the null back end */
 }
 
 /* every tick: redraws the terminal owes (a type change, learnt handles, a refused coding, factory output over, day / night), and the
@@ -707,6 +756,9 @@ void draw_step(struct most_ctx *c, struct most_term *t)
   }
   if (learn_texts(c, t) && t->have_d) t->redraw_due = 1; /* the navigation's own text handles (1.5.0, issue #28) */
   if (c->clear_only) t->measure_due = 0;
+  /* the 6WB cluster's plane has its own mapping (the profile's 221 x 158) and its answer is not taken (measure_apply, most_buffer):
+   * not asked at all since 0.5.11, which held drawing up to 2 s and queued 8 calls at each start for nothing */
+  if (t->measure_due && c->set6wb && t->inst != 2) t->measure_due = 0;
   /* the size question only once the terminal is reachable: registered, the registry naming its device */
   if ((c->det == DET_DONE || c->det == DET_GUESS) && t->host && c->link->registered && c->link->registry && t->measure_due &&
       !t->shown && !factory_of(c, t) && t->tx_state != TXS_FAILED)
@@ -765,20 +817,34 @@ static uint16_t surface_of(struct most_term *t, const struct chs_profile_bitmap 
 }
 
 /* Segment size and type of a bitmap's C05 calls on this terminal:
- *  - type 4 and CHS_QUIRK_BATCH_NO_C05 (the 6WB refuses C05 in a batch with ErrorAck (handle, 03)) or bmp.most_tx 1: type 1, single
- *    MOST High messages of max_segment_bytes (2002 data + the 10-byte header: one block of 2 frames, HMIEmu mini-f5x-hud 8.7);
+ *  - type 4 and CHS_QUIRK_BATCH_NO_C05 (the 6WB refuses C05 in a batch with ErrorAck (handle, 03)) or bmp.most_tx 1 (MINI digital;
+ *    not with the switch bmp_tx 4): type 1, single MOST High messages of max_segment_high_bytes (6WB, MINI digital: 57344, one block,
+ *    HMIEmu 2026-12-11), else max_segment_bytes for type 1, else 2002;
  *  - type 4 otherwise: in the batch, 390 data bytes (one record of at most 400);
- *  - type 1 forced: as the first;
+ *  - type 1, 2 or 3 forced: as the first, with that type;
  *  - the control channel: max_segment_ctrl_bytes (6WB 200), else max_segment_bytes when the profile's figure is for it (bmp.most_tx 0:
  *    the MINI's 438, car), else 200 for a family whose profile gives none (generic-most). */
+static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx);
+
+/* The rule below, held to the bmp_seg_max preference when that is smaller (any transmission type). For emulators whose MOST bridge
+ * drops long messages: IDEmu's master mode loses every message of 497 bytes and more on channel 25, so the MINI's 438-byte
+ * control-channel segments are near that edge there; 400 leaves room. A car needs no limit. */
 uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx)
+{
+  uint32_t seg = bmp_seg_rule(c, t, b, tx);
+  return c->pref_seg_max && c->pref_seg_max < seg ? c->pref_seg_max : seg;
+}
+
+static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx)
 {
   uint8_t ttx = term_tx(c, t);
   /* the profile's figure only when it is for type 1 (bmp.most_tx 1): the MINI's 438 is the control channel's, and with it type 1
    * sent 17 calls of 438 bytes, ~104 ms each, as on type 0 (F54, 2026-12-09) */
-  uint32_t big = b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes : 2002;
-  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1)) || ttx == 1) {
-    *tx = 1;
+  uint32_t big = b->max_segment_high_bytes && b->max_segment_high_bytes <= MOST_SEG_HIGH_MAX ? b->max_segment_high_bytes
+                 : b->most_tx == 1 && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes
+                                                                                         : 2002;
+  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || (b->most_tx == 1 && !c->pref_bmp_tx4))) || MOST_TX_HIGH(ttx)) {
+    *tx = ttx == 4 ? 1 : ttx;
     return c->pref_seg ? c->pref_seg : big;
   }
   *tx = MOST_TX_TERM;
@@ -838,7 +904,9 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   if (need > c->scratch_n) return limit(lim, CHS_LIM_BYTES, (int32_t)c->scratch_n, (int32_t)need);
   out = c->comp + (t->slot ? c->comp_n : 0);
   max = b->max_picture_bytes && b->max_picture_bytes < c->comp_n ? b->max_picture_bytes : c->comp_n;
-  r = b->c05_format == 0x81 ? chs_c05_rle32(p, out, max, c->scratch) : chs_c05_rle16(p, c->pref_col == 1 ? 0 : c->pref_col ? c->pref_col : b->colours, out, max, c->scratch);
+  r = b->c05_format == 0x81 ? chs_c05_rle32s(p, most_bmp_colours(c, b, p), most_bmp_bits(c, b), most_bmp_smooth(c, b), out, max, c->scratch)
+                            : chs_c05_rle16x(p, most_bmp_colours(c, b, p),
+                                                                    (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), out, max, c->scratch);
   if (r < 0) return limit(lim, CHS_LIM_BYTES, (int32_t)max, -r);
   if (r == 0) return CHS_E_ARG;
   seg = bmp_seg_bytes(c, t, b, &tx);
@@ -858,10 +926,16 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   t->bs.seg = seg;
   t->bs.buf = out;
   t->bs.start_ms = most_now(c);
-  t->bs.calls = 1;
   t->bs.active = 1;
-  be16(d, t->bs.surf);
-  term_call(c, t, F_REMOVEALL, d, 2, MOST_TX_TERM, 0);
+  if (area == CHS_AREA_MAP && c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL)) guidance_frame_off(c, t);
+  bar_off(c, t); /* one call when a C05 starts (none when hidden already); kept hidden while a bitmap is up */
+  if (c->pref_noclear && t->bmp_shown[area]) {
+    t->bs.calls = 0;  /* bmp_noclear: the C05 replaces the slot's picture by itself */
+  } else {
+    t->bs.calls = 1;
+    be16(d, t->bs.surf);
+    term_call(c, t, F_REMOVEALL, d, 2, MOST_TX_TERM, 0);
+  }
   t->bmp_shown[area] = 1;
   t->dirty = 1;
   draw_bitmap_feed(c, t);
@@ -922,10 +996,6 @@ void draw_bitmap_feed(struct most_ctx *c, struct most_term *t)
         call_hb(c, t, F_SETVIS, s->surf, 1);
         switch_vis(c, t, s->other, s->surf);
         s->calls += 3;
-        if (c->prof->quirks & CHS_QUIRK_NEEDS_SETVIS) {
-          call_hb(c, t, F_SETVIS, s->other, 0);
-          s->calls++;
-        }
       }
       term_end_group(t);
       s->active = 2;
@@ -947,4 +1017,6 @@ void draw_bitmap_clear(struct most_ctx *c, struct most_term *t, uint8_t area)
   if (!t->side_shown) call_hb(c, t, F_SETVIS, t->names.frame3, 0);
   term_end_group(t);
   t->bmp_shown[area] = 0;
+  if (area == CHS_AREA_MAP && c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL) && t->have_d) t->redraw_due = 1; /* the arrow back */
+  else if (t->have_d && t->shown && !bmp_up(t)) t->draw_due = 1; /* the bar back, if the drawing has one */
 }

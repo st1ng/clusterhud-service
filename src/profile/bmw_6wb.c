@@ -6,16 +6,16 @@
 
 const struct chs_profile chs_profile_bmw_6wb = {
   .family = "bmw-6wb",
-  .quirks = CHS_QUIRK_BATCH_NO_C05 | CHS_QUIRK_KIND2_GREY | CHS_QUIRK_NEEDS_SETVIS,
+  .quirks = CHS_QUIRK_BATCH_NO_C05 | CHS_QUIRK_KIND2_GREY,
   /* BATCH_NO_C05: batch 0x300 refuses C05, bitmaps go as type 1.
-   * KIND2_GREY: polygon kind 2 is always grey 9C9C9C, use kind 3.
-   * NEEDS_SETVIS: SetVisibility as well as the buffer swap. */
+   * KIND2_GREY: polygon kind 2 is always grey 9C9C9C, use kind 3. */
   .display = {
     [CHS_DISPLAY_CLUSTER] = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x00,        /* Transport: with NBT names instance 0x00 = cluster display */
       .most_tx = 4,             /* Common: default transmission type 4 */
       .most_tx_fallback = 1,
+      .pace_ms = 100,            /* Common: pacing 100 ms a call (the F54\'s measured figure, every family) */
       .width = 1280,            /* Displays: cluster 1280x480 */
       .height = 480,
       .text_coding = 1,         /* Text coding: ISO-8859-15 first, then UTF-16BE, UTF-8 */
@@ -71,6 +71,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
       .most_inst = 0x02,        /* Transport: instance 0x02 = HUD */
       .most_tx = 4,
       .most_tx_fallback = 1,
+      .pace_ms = 100,            /* Common: pacing 100 ms a call (the F54\'s measured figure, every family) */
       .width = 484,             /* Displays: HUD plane 484x240 (warped) */
       .height = 240,
       .text_coding = 1,         /* Text coding: ISO-8859-15 first, then UTF-16BE, UTF-8 */
@@ -110,10 +111,15 @@ const struct chs_profile chs_profile_bmw_6wb = {
             .native_format = CHS_PIX_ABGR8888, /* Bitmap format: C05 format 0x81, 32-bit RLE, ABGR */
             .most_tx = 1,                      /* Bitmaps go as type 1 */
             .c05_format = 0x81,
+            .rgb_bits = 0x444,                 /* 4096 colours (4 bits a channel): 32-bit pixels cost twice the MINI's 16-bit ones
+                                                * and fewer levels give longer runs. Equal bits keep greys grey: 3 4 3 and 4 4 3
+                                                * tinted the light maps' grey roads pink / blue. bmp_bits 8 8 8: every colour */
+            .smooth = 1,                       /* Bitmap smoothing: flat areas evened out before the cut (82 % of the bytes) */
             .x_min = -196,                     /* Bitmap origin (HUD): x >= -196 */
             .y_min = -62,                      /* ... y >= -62 (junction-view origin at plane 196,62) */
             .extended = { -194, -49, 482, 211 }, /* Bitmap extended box 482x211 at (-194,-49) */
             .max_segment_bytes = 2002,         /* Segment bytes: 2002 as type 1 over MOST High */
+            .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block (HMIEmu drew 57.6 KB in one call, 2026-12-11; car unmeasured) */
             .max_segment_ctrl_bytes = 200,     /* Segment bytes: 200 on the control channel */
             .max_picture_bytes = 135540,       /* Slot buffer 135,540 bytes */
           },
@@ -126,10 +132,15 @@ const struct chs_profile chs_profile_bmw_6wb = {
             .video = 2,                        /* Video into this area as paced bitmaps */
             .most_tx = 1,                      /* Bitmaps go as type 1 */
             .c05_format = 0x81,
+            .rgb_bits = 0x444,                 /* 4096 colours (4 bits a channel): 32-bit pixels cost twice the MINI's 16-bit ones
+                                                * and fewer levels give longer runs. Equal bits keep greys grey: 3 4 3 and 4 4 3
+                                                * tinted the light maps' grey roads pink / blue. bmp_bits 8 8 8: every colour */
+            .smooth = 1,                       /* Bitmap smoothing: flat areas evened out before the cut (82 % of the bytes) */
             .x_min = -196,
             .y_min = -62,
             .extended = { -194, -49, 482, 211 }, /* Bitmap extended box 482x211 at (-194,-49) */
             .max_segment_bytes = 2002,
+            .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block (HMIEmu drew 57.6 KB in one call, 2026-12-11; car unmeasured) */
             .max_segment_ctrl_bytes = 200,
             .max_picture_bytes = 135540,
           },

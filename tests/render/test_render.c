@@ -384,12 +384,13 @@ static void test_c05(const char *dir)
           break;
         }
       }
-    /* 0x83: the 15-bit colour of each pixel (unreduced), black for the clear ones, the width padded */
+    /* 0x83: the 15-bit colour of each pixel (unreduced) with bit 15 set; clear ones 0x0000 (bit 15 is the alpha, 0.5.2), the
+     * width padded with opaque black */
     CHECKF(dec16(out16, n16, pw, h, d16), "%s decode16", pics[i].name);
     if (!pics[i].colours) {
       for (y = 0; y < h; y++)
         for (x = 0; x < pw; x++) {
-          uint32_t v = x < w ? px[y * w + x] : 0, want = (v >> 24) >= 110 && x < w ? 0x8000u | (v >> 19 & 31) << 10 | (v >> 11 & 31) << 5 | (v >> 3 & 31) : 0x8000u;
+          uint32_t v = x < w ? px[y * w + x] : 0, want = x >= w ? 0x8000u : (v >> 24) >= 110 ? 0x8000u | (v >> 19 & 31) << 10 | (v >> 11 & 31) << 5 | (v >> 3 & 31) : 0u;
           if (d16[y * pw + x] != want) {
             CHECKF(0, "%s px16 %u,%u: %04x want %04x", pics[i].name, x, y, d16[y * pw + x], (unsigned)want);
             y = h;
@@ -397,13 +398,15 @@ static void test_c05(const char *dir)
           }
         }
     } else {
-      /* reduced: at most `colours` different values, all with bit 15 set */
+      /* reduced: at most `colours` different values, all with bit 15 set; clear pixels stay 0x0000 and are no colour */
       uint16_t seen[300];
       unsigned ns = 0, k;
       int ok = 1;
       for (y = 0; y < h; y++)
         for (x = 0; x < w; x++) {
           uint16_t v = d16[y * pw + x];
+          if (!v)
+            continue;
           for (k = 0; k < ns && seen[k] != v; k++)
             ;
           if (k == ns && ns < 300)
@@ -483,8 +486,115 @@ static void test_h264(void)
 #endif
 }
 
+
+/* chs_c05_rle16x with bgr: a pure red picture comes out as pure blue (the MINI digital cluster shows it red) */
+static void test_rle16_bgr(void)
+{
+  uint32_t px[8], k;
+  uint8_t a[64], b[64], sc[64];
+  struct chs_picture p;
+  int na, nb;
+  for (k = 0; k < 8; k++) px[k] = 0xFFFF0000u;
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = 4, p.h = 2;
+  na = chs_c05_rle16x(&p, 0, 1, a, sizeof a, sc);
+  for (k = 0; k < 8; k++) px[k] = 0xFF0000FFu;
+  nb = chs_c05_rle16(&p, 0, b, sizeof b, sc);
+  CHECK(na > 0 && na == nb && !memcmp(a, b, (size_t)na));  /* rle16 bgr: red sent as blue */
+  for (k = 0; k < 8; k++) px[k] = 0xFF0000FFu;
+  na = chs_c05_rle16x(&p, 0, 0, a, sizeof a, sc);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));  /* rle16x without bgr = rle16 */
+}
+
+/* chs_c05_rle32x: the fixed cut keeps 4 4 3 bits widened back to full scale, a gradient gets fewer distinct values and a smaller
+ * picture, transparent stays 0, rgb_bits 0 / 0x888 = rle32; the median cut leaves at most `colours` values */
+/* 0.5.12: smoothing before the cut evens out texture in flat areas and keeps a 1-pixel line and the clear pixels */
+static void test_rle32_smooth(void)
+{
+  enum { W = 64, H = 16 };
+  static uint32_t px[W * H], d[W * H];
+  static uint8_t a[W * H * 8 + 64], b[W * H * 8 + 64], sc[W * H * 4 + 16];
+  struct chs_picture p;
+  uint32_t i, j, flat = 1;
+  int na, nb;
+  uint8_t *al = sc + ((4u - ((uint32_t)(unsigned long)sc & 3u)) & 3u); /* the service's scratch is malloc'ed: aligned */
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++) {
+      uint32_t g = (i + j) & 1 ? 137u : 119u; /* a checkerboard texture, 18 apart: two levels apart after the cut */
+      px[j * W + i] = i < 32 ? 0xff000000u | g << 16 | g << 8 | g : 0xff202020u;
+    }
+  for (j = 0; j < H; j++) px[j * W + 40] = 0xffffffffu; /* a white line on the dark half */
+  px[5 * W + 50] = 0; /* one clear pixel */
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = W, p.h = H;
+  na = chs_c05_rle32s(&p, 0, 0x444, 0, a, sizeof a, al);
+  nb = chs_c05_rle32s(&p, 0, 0x444, 1, b, sizeof b, al);
+  CHECK(na > 0 && nb > 0 && nb < na / 2); /* the texture became runs */
+  CHECK(dec32(b, (unsigned)nb, W, H, d));
+  for (j = 1; j + 1 < H; j++)
+    for (i = 1; i < 31; i++)
+      if (d[j * W + i] != d[W + 1]) flat = 0;
+  CHECK(flat && (d[W + 1] & 0xff) == 0x88); /* the mean 128, cut to its level */
+  for (j = 0; j < H; j++) CHECK(d[j * W + 40] == 0xffffffffu && d[j * W + 39] == 0xff222222u);
+  CHECK(d[5 * W + 50] == 0);
+  CHECK(px[5 * W + 50] == 0 && px[40] == 0xffffffffu); /* the client's picture is not touched */
+  nb = chs_c05_rle32s(&p, 0, 0, 1, b, sizeof b, al); /* no cut: no smoothing */
+  na = chs_c05_rle32(&p, a, sizeof a, al);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));
+  nb = chs_c05_rle32s(&p, 8, 0x444, 1, b, sizeof b, al); /* a count wins: the median cut, unsmoothed */
+  na = chs_c05_rle32x(&p, 8, 0x444, a, sizeof a, al);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));
+}
+
+static void test_rle32_cut(void)
+{
+  enum { W = 64, H = 16 };
+  static uint32_t px[W * H], d[W * H];
+  static uint8_t a[W * H * 8 + 64], b[W * H * 8 + 64], sc[W * H * 4];
+  struct chs_picture p;
+  uint32_t i, j, k, ns;
+  int na, nb;
+  uint32_t seen[64];
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++) px[j * W + i] = 0xff000000u | (i * 4u) << 16 | (j * 16u) << 8 | (255u - i * 4u);
+  px[0] = 0; /* one clear pixel */
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = W, p.h = H;
+  na = chs_c05_rle32(&p, a, sizeof a, sc);
+  nb = chs_c05_rle32x(&p, 0, 0, b, sizeof b, sc);
+  CHECK(na > 0 && na == nb && !memcmp(a, b, (size_t)na)); /* no cut = rle32 */
+  nb = chs_c05_rle32x(&p, 0, 0x888, b, sizeof b, sc);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na)); /* 8 8 8 = no cut */
+  nb = chs_c05_rle32x(&p, 0, 0x443, b, sizeof b, sc);
+  CHECK(nb > 0 && nb < na); /* fewer levels, longer runs */
+  CHECK(dec32(b, (unsigned)nb, W, H, d));
+  CHECK(d[0] == 0); /* clear stays clear */
+  ns = 1;
+  for (k = 1; k < W * H; k++) {
+    uint32_t v = d[k], r = v & 0xff, g = v >> 8 & 0xff, bl = v >> 16 & 0xff;
+    /* widened by bit replication: R and G a multiple of 0x11, B one of the 8 levels of 3 bits */
+    if (v >> 24 != 0xff || r % 0x11 || g % 0x11 || ((bl >> 5) << 5 | (bl >> 5) << 2 | (bl >> 6)) != bl) ns = 0;
+  }
+  CHECK(ns);
+  /* full scale survives: the pixel with blue 255 keeps 255 */
+  CHECK((d[1 * W + 0] >> 16 & 0xff) == 0xff);
+  nb = chs_c05_rle32x(&p, 8, 0x443, b, sizeof b, sc); /* a count wins over the bits */
+  CHECK(nb > 0 && dec32(b, (unsigned)nb, W, H, d));
+  ns = 0;
+  for (k = 0; k < W * H; k++) {
+    uint32_t m;
+    if (!d[k]) continue;
+    for (m = 0; m < ns && seen[m] != d[k]; m++) {}
+    if (m == ns && ns < 64) seen[ns++] = d[k];
+  }
+  CHECK(ns >= 2 && ns <= 8);
+}
+
 int main(int argc, char **argv)
 {
+  test_rle16_bgr();
+  test_rle32_cut();
+  test_rle32_smooth();
   test_text();
   test_scale();
   test_c05(argc > 1 ? argv[1] : 0);
