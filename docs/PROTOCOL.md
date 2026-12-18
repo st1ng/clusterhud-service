@@ -83,6 +83,7 @@ On a MOST unit the service is a DSI client of its own, and a DSI client receives
 | `FACTORY` | every session with a claim on the display | 1 begin, 0 end |
 | `CAPS_CHANGED` | every session | low 8 bits of the new generation |
 | `REFUSED` | the sender | `-(CHS_E_*)` for content refused after its ACK (e.g. the unit answered with an error) |
+| `BITMAP_FREE` | (0.5.14) the owner of a display/area that shows a bitmap | 0; the area's picture stream has ended: the next `chs_bitmap` is not answered busy. Sent for each picture a back end finishes, as soon as its answer came in (not at the 50 ms tick). Not "the unit is idle": other calls of the terminal may be queued. A service before 0.5.14 sends none; keep a timer as the fallback. |
 
 ## Shared files
 

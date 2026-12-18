@@ -183,7 +183,10 @@ static void sel_poll(struct most_ctx *c, struct most_term *t)
   if (!c->sel_poll || !t->host || !c->link || !c->link->send) return;
   if (t->sel_poll_ms && chs_since(now, t->sel_poll_ms) < 2000) return;
   t->sel_poll_ms = now | 1u;
-  c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, F_HUDSEL, 0x1 /* Get */, 0, 0, 0);
+  {
+    uint8_t tx = 0;
+    most_send(c, t->host, MOST_FB_HUD, t->inst, F_HUDSEL, 0x1 /* Get */, 0, 0, &tx);
+  }
 }
 
 void factory_step(struct most_ctx *c)

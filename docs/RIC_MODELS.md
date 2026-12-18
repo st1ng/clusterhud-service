@@ -94,7 +94,7 @@ length prefix]
 | Bytes | Field | Value |
 |---|---|---|
 | RICModel | | 0x22000000, 0x22 |
-| 4 x double | guiding-step thresholds T0 > T1 > T2 > T3 (metres left), aggregator +0x58..+0x70 | 10000, 5000, 1000, 200 |
+| 4 x double | guiding-step thresholds T0 > T1 > T2 > T3 (metres left), aggregator +0x58..+0x70 | 10000, 5000, 1000, 200; with the picture-in-picture video 3000000, 2000000, 1000000, 200 (PIP_MODELS.md section 7) |
 | u8 | | 0 |
 | u32 | | 0 |
 

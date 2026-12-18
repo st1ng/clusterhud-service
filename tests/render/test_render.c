@@ -590,8 +590,74 @@ static void test_rle32_cut(void)
   CHECK(ns >= 2 && ns <= 8);
 }
 
+/* chs_c05_px16 / chs_c05_delta16 / chs_c05_rle16px: a map-like picture and the same one with a small change; the base with the layer painted over it
+ * is the new picture (a pixel the new one draws nothing in is black), with the colour cut too; the rle16x is the two halves together; the sizes are printed */
+#define DW 248u
+#define DH 116u
+static void map_scene(uint32_t *px, unsigned mark_x, unsigned mark_y, int hole)
+{
+  unsigned x, y;
+  for (y = 0; y < DH; y++)
+    for (x = 0; x < DW; x++) {
+      uint32_t c = 0xff202428u;                                                          /* ground */
+      if ((x + y / 2) % 53 < 5 || (x * 2 + y) % 71 < 4) c = 0xfff0f0f0u;                 /* roads */
+      if (y > 90 && y < 96) c = 0xff3070c0u;                                             /* water */
+      if (x > mark_x && x < mark_x + 12 && y > mark_y && y < mark_y + 12) c = 0xffff4000u; /* the car's marker */
+      px[y * DW + x] = c;
+    }
+  if (hole) px[48 * DW + 106] = 0; /* nothing drawn */
+}
+static void test_delta16(void)
+{
+  static uint32_t a[DW * DH], b[DW * DH];
+  static uint8_t pa[DW * DH * 2], pb[DW * DH * 2], lay[DW * DH * 2], comp[DW * DH * 2], out[DW * DH * 4], sc[DW * DH * 2], one[DW * DH * 4], two[DW * DH * 4];
+  static const uint8_t cuts[3] = { 0, 8, 64 };
+  struct chs_picture pic;
+  struct chs_delta d;
+  unsigned k, i, j;
+  memset(&pic, 0, sizeof pic);
+  pic.w = DW;
+  pic.h = DH;
+  for (k = 0; k < 3; k++) {
+    int nwhole, nbase, nlay, nr;
+    uint32_t n;
+    map_scene(a, 100, 40, 0);
+    map_scene(b, 104, 42, 1);
+    pic.argb = a;
+    chs_c05_px16(&pic, cuts[k], 0, pa);
+    pic.argb = b;
+    chs_c05_px16(&pic, cuts[k], 0, pb);
+    n = chs_c05_delta16(pb, pa, DW, DH, &d, lay);
+    CHECKF(n > 0 && d.w % 4 == 0 && d.x % 4 == 0 && d.w && d.h, "cut %u: delta %u box %u,%u %ux%u", cuts[k], (unsigned)n, d.x, d.y, d.w, d.h);
+    memcpy(comp, pa, sizeof comp);
+    for (j = 0; j < d.h; j++)
+      for (i = 0; i < d.w; i++)
+        if (d.x + i < DW) {
+          comp[2 * ((d.y + j) * DW + d.x + i)] = lay[2 * (j * d.w + i)];
+          comp[2 * ((d.y + j) * DW + d.x + i) + 1] = lay[2 * (j * d.w + i) + 1];
+        }
+    for (j = 0; j < DH * DW; j++) {
+      unsigned want = pb[2 * j] << 8 | pb[2 * j + 1], got = comp[2 * j] << 8 | comp[2 * j + 1];
+      if (!(want & 0x8000u) && want != (unsigned)(pa[2 * j] << 8 | pa[2 * j + 1])) want = 0x8000u; /* taken away: opaque black */
+      CHECKF(got == want || !(want & 0x8000u), "cut %u pixel %u: %04x, want %04x", cuts[k], j, got, want);
+      if (got != want) break;
+    }
+    CHECK(comp[2 * (48 * DW + 106)] == 0x80 && comp[2 * (48 * DW + 106) + 1] == 0); /* the removed pixel is black */
+    nwhole = chs_c05_rle16px(pb, DW, DH, one, sizeof one);
+    pic.argb = b;
+    nr = chs_c05_rle16x(&pic, cuts[k], 0, two, sizeof two, sc);
+    CHECK(nwhole > 0 && nr == nwhole && !memcmp(one, two, (size_t)nr)); /* the halves are rle16x */
+    nbase = chs_c05_rle16px(pa, DW, DH, out, sizeof out);
+    nlay = chs_c05_rle16px(lay, d.w, d.h, out, sizeof out);
+    CHECKF(nlay > 0 && nlay < nwhole / 4, "cut %u: layer %d, whole %d", cuts[k], nlay, nwhole);
+    printf("delta16 cut %u: whole %d bytes, base %d + layer %d (box %ux%u at %u,%u, %u pixels differ)\n", cuts[k], nwhole, nbase, nlay, d.w, d.h, d.x, d.y, (unsigned)n);
+    CHECK(chs_c05_delta16(pb, pb, DW, DH, &d, lay) == 0);
+  }
+}
+
 int main(int argc, char **argv)
 {
+  test_delta16();
   test_rle16_bgr();
   test_rle32_cut();
   test_rle32_smooth();

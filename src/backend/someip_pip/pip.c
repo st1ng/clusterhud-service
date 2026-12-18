@@ -14,9 +14,10 @@
  *               size (chs_scale), laid into an 800x480 frame at row 1, header row 0 with a new frame id and the
  *               plane = selection, and handed to the output (pip_out.h). A unit that arrives while the previous frame
  *               is still going out is dropped (CHS_E_BUSY).
- *  available    output available, sink answered for this display, session open, our guidance on the cluster, no
- *               factory. The cluster shows the sink only inside its guidance view and only after the description
- *               names the element (docs/PIP_MODELS.md section 7).
+ *  available    output available, sink answered for this display, no factory, and a guidance view that is up or can be
+ *               opened. The cluster shows the sink only inside its guidance view and only after the description
+ *               names the element (docs/PIP_MODELS.md section 7). No app's guidance is needed: the first picture
+ *               holds an empty placeholder view (ric_session_hold) and is answered CHS_E_BUSY until it is up.
  *  factory      someip-ric's factory source (BMW's navigation guides): nothing is sent then - no 0001 answer, no
  *               B006 message, no frame.
  */
@@ -28,8 +29,8 @@
 #include "pip_out.h"
 
 #define PIP_CONNECT_TIMEOUT_MS 3000u
-#define PIP_SUB_MS             2000u
-#define PIP_SUB_TTL_S          3u
+#define PIP_SUB_MS             10000u   /* renewed every 10 s, TTL 30 s (NBT-AAD's car-verified timing) */
+#define PIP_SUB_TTL_S          30u
 #define PIP_BACKOFF_MIN_MS     1000u
 #define PIP_BACKOFF_MAX_MS     30000u
 #define PIP_READS_PER_TICK     8u
@@ -39,7 +40,7 @@ struct pip_ctx {
   struct chs_env env;
   uint8_t  state, reached, sel, answered;
   uint8_t  factory, avail_last, out_state, res_ok;
-  uint8_t  playing, element_on, pending, measured;
+  uint8_t  playing, element_on, pending, measured, sd_wrapped;
   uint16_t sink_w, sink_h, frame_id, session, sd_session;
   uint16_t res_w, res_h;
   uint32_t sink_ip, sd_ip;
@@ -97,7 +98,7 @@ static int pip_installed(struct pip_ctx *p, uint8_t d) { return p->reached && pi
 static int pip_available(struct pip_ctx *p, uint8_t d)
 {
   return pip_installed(p, d) && p->out_state == 1 && p->answered && pip_display_of(p->sel) == d &&
-         !((p->factory >> d) & 1u) && ric_session_guiding();
+         !((p->factory >> d) & 1u) && (ric_session_guiding() || ric_session_can_open());
 }
 
 static const char *pip_sel_name(uint8_t sel)
@@ -188,6 +189,7 @@ static void pip_unplay(struct pip_ctx *p)
     if (n) (void)ric_session_request(PIP_M_GUIDING, pl, n);
   }
   ric_session_element(PIP_UNSET);
+  ric_session_hold(0);                 /* the empty view goes unless an app guides */
   p->element_on = 0;
   pip_out_hide();                      /* our window off the video link: the navigation's own picture again */
 }
@@ -302,19 +304,24 @@ static void pip_read(struct pip_ctx *p)
   }
 }
 
-static void pip_subscribe(struct pip_ctx *p)
+/* ttl 0 unsubscribes (sent when the connection goes) */
+static void pip_subscribe_ttl(struct pip_ctx *p, uint32_t ttl)
 {
   uint8_t sd[96];
   uint32_t ip;
   uint16_t port;
   unsigned n;
   if (p->ufd < 0) p->ufd = ric_udp_open();
-  if (p->ufd < 0 || ric_tcp_local(p->fd, &ip, &port) < 0) return;
-  p->sd_session = (uint16_t)(p->sd_session + 1u);
-  if (!p->sd_session) p->sd_session = 1;
-  n = pip_sd_subscribe(sd, sizeof sd, p->sd_session, ip, port, PIP_SUB_TTL_S);
-  if (n && ric_udp_send(p->ufd, p->sd_ip, p->sd_port, sd, n) > 0) p->st.subscribes++;
+  if (p->ufd < 0 || p->fd < 0 || ric_tcp_local(p->fd, &ip, &port) < 0) return;
+  if (++p->sd_session == 0) {          /* the reboot flag stays set until the counter wraps (NBT-AAD) */
+    p->sd_session = 1;
+    p->sd_wrapped = 1;
+  }
+  n = pip_sd_subscribe(sd, sizeof sd, p->sd_session, p->sd_wrapped ? 0 : 1, ip, port, ttl);
+  if (n && ric_udp_send(p->ufd, p->sd_ip, p->sd_port, sd, n) > 0 && ttl) p->st.subscribes++;
 }
+
+static void pip_subscribe(struct pip_ctx *p) { pip_subscribe_ttl(p, PIP_SUB_TTL_S); }
 
 /* ---- the interface ------------------------------------------------------ */
 
@@ -372,6 +379,7 @@ static void pip_close(void *ctx)
   struct pip_ctx *p = (struct pip_ctx *)ctx;
   if (p->playing) pip_unplay(p);
   ric_session_hook(0, 0);
+  if (p->fd >= 0) pip_subscribe_ttl(p, 0);   /* the cluster stops sending to a socket that is going */
   if (p->fd >= 0) ric_tcp_close(p->fd);
   if (p->ufd >= 0) ric_tcp_close(p->ufd);
   p->fd = p->ufd = -1;
@@ -527,6 +535,11 @@ static int pip_put(struct pip_ctx *p, uint8_t d, const struct chs_picture *pic)
   if (p->out_state != 1) return CHS_E_UNSUPPORTED;    /* no way to the video link on this build (pip_out.c) */
   if ((p->factory >> d) & 1u) return CHS_E_NOT_ALLOWED;
   if (!p->answered || pip_display_of(p->sel) != d) return CHS_E_NOT_ALLOWED; /* the sink is on the other display */
+  if (!ric_session_guiding()) {        /* no app guides: our own empty view carries the picture */
+    ric_session_hold(1);
+    p->playing |= (uint8_t)(1u << d);
+    return CHS_E_BUSY;
+  }
   if (pip_out_busy()) {
     p->st.frames_dropped++;
     return CHS_E_BUSY;

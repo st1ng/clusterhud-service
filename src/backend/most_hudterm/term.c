@@ -2,12 +2,17 @@
  *
  * Transmission type (docs/ARCHITECTURE.md "most-hudterm"): type 4 by default; the calls of one picture go out as one batch of at most
  * MOST_BATCH_MAX bytes of records and the batch waits for its answers. A batch refused (an error to 0x300, or only errors) or
- * unanswered for 3 s while the type is on probation makes the terminal try type 1 (one MOST High message a call; the profile's
- * fallback 1, every family since 0.2.1: the F54 refused type 4 and drew with type 1, car 2026-12-09), itself on probation: the first
+ * unanswered for 3 s while the type is on probation makes the terminal try MOST High (one MOST High message a call, always as type 2;
+ * the profile's fallback, every family since 0.2.1: the F54 refused type 4 and drew with type 1, car 2026-12-09; type 2 since 0.5.16,
+ * MOST_TX_ASYNC in most_int.h), itself on probation: the first
  * call answered without an error decides it; an error answer or no answer in 3 s falls back to type 0 (the control channel, one call
  * at a time, the next after the answer or pace_ms). The decided type is kept in state/most_tx_XX next to the handle map.
- * CHS_QUIRK_NO_TX0: after type 1 also failed the terminal is unavailable and tried again from type 4 10 s later. The switch most_tx
- * forces a type.
+ * CHS_QUIRK_NO_TX0: after type 2 also failed the terminal is unavailable and tried again from type 4 10 s later. The switch most_tx
+ * forces a type (1 and 3 are taken as 2).
+ * Pictures (C05) never go as type 0 (0.5.17): term_c05_tx() is the rule (type 2, or type 4 in a batch), most_send() is the one place a
+ * message leaves for the link and applies it, whatever type a caller asked. A terminal on type 0 sends its pictures as type 2, the first
+ * one on probation (MOST_C05_PROBE_MS); once type 2 has failed on the terminal (c05_high C05H_FAILED) every picture is refused
+ * (CHS_E_UNSUPPORTED to the app, logged) until the service starts again.
  * Car history of the types: hud.h sent everything with type 0 (car-verified on F54, 6WA, 6WB); issue #41 (a MINI F56 with a
  * 6WB-only cluster drew only with type 4, as the BMW navigation's own calls) added the switch hud_tx in 2.0.0.
  */
@@ -174,8 +179,9 @@ void term_load_state(struct most_ctx *c, struct most_term *t)
     term_text_override(c, t);
   }
   slot_name(name, "most_tx_", t->inst);
-  if (most_state_read(c, name, b, sizeof b) > 0 && (b[0] == '0' || b[0] == '1' || b[0] == '4')) {
+  if (most_state_read(c, name, b, sizeof b) > 0 && b[0] >= '0' && b[0] <= '4') {
     t->tx = (uint8_t)(b[0] - '0');
+    if (MOST_TX_HIGH(t->tx)) t->tx = MOST_TX_ASYNC; /* a 1 kept by an earlier version: MOST High is type 2 now */
     t->tx_state = TXS_OK;
     t->tx_kept = 1;
   }
@@ -190,7 +196,7 @@ void term_load_state(struct most_ctx *c, struct most_term *t)
 /* The type one call goes with (switch most_mix, on by default; 0 = off): while the terminal is on a MOST High type, only the segments of a
  * bitmap (CALL_BMP) take it; the small calls (polygons, texts, frame switches, the bar) go on the control channel, call by call, as
  * the BMW navigation and Wayglass send them (MOST High only for ImageAddBitmap). Car 2026-12-10, F54 with most_tx 1: the arrow came
- * seconds late. Not for a family that refuses type 0 (CHS_QUIRK_NO_TX0), and not while type 1 is on probation (the first call
+ * seconds late. Not for a family that refuses type 0 (CHS_QUIRK_NO_TX0), and not while MOST High is on probation (the first call
  * answered on it decides it, then the mix starts); with the switch most_tx it mixes at once. */
 uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags)
 {
@@ -204,6 +210,35 @@ uint8_t term_tx(const struct most_ctx *c, const struct most_term *t)
 {
   if (c->pref_tx >= 0) return (uint8_t)c->pref_tx;
   return t->tx;
+}
+
+/* The rule for a picture's type (0.5.17): a C05 never goes as type 0, the control channel. Type 4 stays 4 (the packetizer: a record
+ * of a type 4 batch, where the family takes C05 in a batch); MOST High (1..3) goes as type 2 (MOST_TX_ASYNC); type 0, and any value
+ * that is no type, goes as type 2 too. -1 when type 2 does not carry this terminal's pictures (c05_high): then the picture does not go. */
+int term_c05_tx(const struct most_term *t, uint8_t tx)
+{
+  if (tx == 4) return 4;
+  if (t && t->c05_high == C05H_FAILED) return -1;
+  return MOST_TX_ASYNC;
+}
+
+static struct most_term *term_of_inst(struct most_ctx *c, uint8_t inst);
+
+/* The one way out to the link for every MOST message of the back end (its single calls, the KombiSelection Set, the HUDSelection Get;
+ * batches go through send_batch: type 4 records, or one type 2 block with batch_tx1, never type 0). A C05 to the HUD terminal goes with
+ * the type term_c05_tx() gives, whatever the caller asked; one it refuses is not sent (MOST_SEND_REFUSED). */
+int most_send(struct most_ctx *c, uint16_t dst, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const uint8_t *d, uint32_t n,
+              uint8_t *tx)
+{
+  if (fb == MOST_FB_HUD && fkt == F_BITMAP) {
+    int x = term_c05_tx(term_of_inst(c, inst), *tx);
+    if (x < 0) {
+      most_log(c, 1, "most: 82/%02x: picture call (C05) not sent: type 2 does not carry pictures here, and none goes as type 0", inst);
+      return MOST_SEND_REFUSED;
+    }
+    *tx = (uint8_t)x;
+  }
+  return c->link->send(c->link, dst, fb, inst, fkt, op, d, n, *tx);
 }
 
 /* ---- queue -------------------------------------------------------------------------------------------------------------- */
@@ -251,7 +286,43 @@ void term_end_group(struct most_term *t)
 void term_drop_queue(struct most_term *t)
 {
   unsigned keep = t->inf.kind == INF_SINGLE && t->qn ? 1u : 0u; /* the call on the wire stays until its answer */
+  unsigned i;
+  for (i = keep; i < t->qn; i++) /* a C05 dropped here will never be answered: it is no longer waited for (0.5.14) */
+    if (q_at(t, i)->fkt == F_BITMAP && t->bmp_out) t->bmp_out--;
   t->qn = (uint16_t)keep;
+}
+
+/* the picture's C05 calls still queued (not the one on the wire): bmp_gate starts the picture again; returns how many went */
+unsigned term_drop_bitmaps(struct most_term *t)
+{
+  unsigned keep = t->inf.kind == INF_SINGLE && t->qn ? 1u : 0u, i, j = keep, gone = 0;
+  for (i = keep; i < t->qn; i++) {
+    struct most_call *k = q_at(t, i);
+    if (k->fkt == F_BITMAP && (k->flags & CALL_BMP)) {
+      if (t->bmp_out) t->bmp_out--;
+      gone++;
+      continue;
+    }
+    if (j != i) memcpy(q_at(t, j), k, sizeof *k);
+    j++;
+  }
+  t->qn = (uint16_t)j;
+  return gone;
+}
+
+/* an answer to one of our C05 calls, for the picture going out: taken, or refused (busy is retried in term_pump) */
+void term_bmp_answer(struct most_term *t, const struct most_rx *rx)
+{
+  uint8_t code = rx->n >= 3 ? rx->d[2] : rx->n >= 1 ? rx->d[0] : 0;
+  if (!t->bs.active) return;
+  if (rx->op == MOST_OP_RESULTACK) {
+    /* the units answer `handle u16, 00, segment number`: only the answer to the next segment counts, so a late answer of a round given
+     * up (the picture started again from segment 1) cannot let the last segment go early; an answer without the number counts */
+    if ((rx->n < 4 || t->bs.taken >= t->bs.segs || rx->d[3] == (uint8_t)(t->bs.taken + 1)) && t->bs.taken < 0xFFFF) t->bs.taken++;
+    t->c05_silent = 0;
+  } else if (code != MOST_ERR_BUSY) {
+    t->bs.lost = 1; /* refused: that segment is not in the unit */
+  }
 }
 
 int term_idle(const struct most_term *t)
@@ -323,7 +394,8 @@ static int is_ours(struct most_ctx *c, const struct most_term *t, const struct m
 
 /* ---- sending ------------------------------------------------------------------------------------------------------------ */
 
-static int send_single(struct most_ctx *c, struct most_term *t, const struct most_call *k, uint8_t tx)
+/* *tx: the type asked, then the type it went with (most_send: a C05 as type 2 or 4, never 0) */
+static int send_single(struct most_ctx *c, struct most_term *t, const struct most_call *k, uint8_t *tx)
 {
   uint32_t n = k->n + k->ext_n;
   const uint8_t *p = k->d;
@@ -336,11 +408,40 @@ static int send_single(struct most_ctx *c, struct most_term *t, const struct mos
   {
     unsigned r = note_sent(c, t, k);
     int rc;
+    rc = most_send(c, t->host, MOST_FB_HUD, t->inst, k->fkt, MOST_OP_START_RA, p, n, tx);
+    if (rc == MOST_SEND_REFUSED) {
+      unnote(c, r);
+      return rc;
+    }
     t->sent++;
-    rc = c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, k->fkt, MOST_OP_START_RA, p, n, tx);
+    if (c->trace_left) {
+      c->trace_left--;
+      most_log(c, 1, "trace tx 82/%02x fkt %03x %u bytes type %u", t->inst, k->fkt, (unsigned)n, (unsigned)*tx);
+    }
     if (rc < 0) unnote(c, r);
     return rc;
   }
+}
+
+/* A picture that cannot go (type 2 does not carry pictures here, and none goes as type 0): what is queued and the picture's stream are
+ * dropped, the terminal forgets what it showed and draws its drawings again (as after a type change), the apps hear of it (the
+ * bitmap kinds are no longer available, the probe says unsupported, a new picture is CHS_E_UNSUPPORTED). */
+static void c05_drop(struct most_ctx *c, struct most_term *t)
+{
+  t->inf.kind = INF_NONE;
+  t->inf.c05_probe = 0;
+  t->bmp_redo = 0;
+  draw_forget(c, t);
+  t->redraw_due = 1;
+  most_changed(c, CHS_CHG_PROBE | CHS_CHG_CAPS);
+}
+
+static void c05_failed(struct most_ctx *c, struct most_term *t, const char *why)
+{
+  t->c05_high = C05H_FAILED;
+  most_log(c, 0, "most: 82/%02x: %s: type 2 does not carry pictures here, and a picture never goes as type 0: no pictures on this terminal",
+           t->inst, why);
+  c05_drop(c, t);
 }
 
 static void tx4_reset(struct most_term *t)
@@ -376,7 +477,10 @@ static void kombi_nav(struct most_ctx *c, struct most_term *t, uint32_t now)
   }
   if (!t->knav_ms) most_log(c, 0, "most: %04x: the cluster's navigation view selected (E0/0 702 Set 0400) before our pictures", t->host);
   t->knav_ms = now | 1u;
-  c->link->send(c->link, t->host, MOST_FB_KOMBI, 0, F_KOMBISEL, MOST_OP_SET, nav, 2, 0);
+  {
+    uint8_t tx = 0;
+    most_send(c, t->host, MOST_FB_KOMBI, 0, F_KOMBISEL, MOST_OP_SET, nav, 2, &tx);
+  }
 }
 
 /* type 4 decided by the answers as they come (a batch_async link, see most_int.h) */
@@ -390,12 +494,13 @@ static void tx_ok(struct most_ctx *c, struct most_term *t)
   char name[24];
   if (t->tx_state == TXS_OK || c->pref_tx >= 0) return;
   t->tx_state = TXS_OK;
+  if (MOST_TX_HIGH(t->tx)) t->c05_high = C05H_OK;
   slot_name(name, "most_tx_", t->inst);
-  most_state_write(c, name, t->tx == 4 ? "4\n" : t->tx == 1 ? "1\n" : "0\n");
+  most_state_write(c, name, t->tx == 4 ? "4\n" : MOST_TX_HIGH(t->tx) ? "2\n" : "0\n");
   most_log(c, 1, "most: 82/%02x takes transmission type %u", t->inst, t->tx);
 }
 
-/* a type 4 batch, or a type 1 call on probation, refused or unanswered */
+/* a type 4 batch, or a MOST High (type 2) call on probation, refused or unanswered */
 static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
 {
   const struct chs_profile_display *pd = most_pd(c, t);
@@ -415,21 +520,25 @@ static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
     }
     return;
   }
-  if (t->tx == 4 && pd && pd->most_tx_fallback == 1) {
-    t->tx = 1; /* on probation, decided by the first answer (term_pump) */
+  if (t->tx == 4 && pd && MOST_TX_HIGH(pd->most_tx_fallback)) {
+    t->tx = MOST_TX_ASYNC; /* on probation, decided by the first answer (term_pump) */
     t->tx_state = TXS_PROBE;
-    most_log(c, 0, "most: 82/%02x: batch %s: type 1 on probation", t->inst, why);
+    most_log(c, 0, "most: 82/%02x: batch %s: type %d on probation", t->inst, why, MOST_TX_ASYNC);
   } else if (c->prof->quirks & CHS_QUIRK_NO_TX0) {
-    t->tx = pd && pd->most_tx != 0xFF ? pd->most_tx : 4; /* tried again from the start */
+    t->tx = pd && pd->most_tx != 0xFF ? (MOST_TX_HIGH(pd->most_tx) ? MOST_TX_ASYNC : pd->most_tx) : 4; /* tried again from the start */
     t->tx_state = TXS_FAILED;
     t->tx_fail_ms = most_now(c);
     most_log(c, 0, "most: 82/%02x: %s; this family takes no type 0: unavailable, tried again in 10 s", t->inst, why);
   } else {
+    /* type 2 itself failed: the small calls go on type 0 from now on, pictures not at all (none goes as type 0) */
+    if (MOST_TX_HIGH(t->tx)) t->c05_high = C05H_FAILED;
     t->tx = 0;
     t->tx_state = TXS_OK;
     slot_name(name, "most_tx_", t->inst);
     most_state_write(c, name, "0\n");
-    most_log(c, 0, "most: 82/%02x: %s: type 0 from now on (kept)", t->inst, why);
+    most_log(c, 0, "most: 82/%02x: %s: type 0 from now on (kept)%s", t->inst, why,
+             t->c05_high == C05H_FAILED ? "; no pictures on this terminal: type 2 does not carry them and none goes as type 0" : "");
+    if (t->c05_high == C05H_FAILED) most_changed(c, CHS_CHG_PROBE);
   }
   /* the size questions that went with the refused or unanswered batch are asked again on the new type */
   if (t->measuring && !t->meas_ok) {
@@ -437,8 +546,10 @@ static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
     t->measure_due = 1;
   }
   if (t->bmp_meas == 1) t->bmp_meas = 0;
-  /* the picture in the junction view goes again on the new type, from its compressed copy (still in the slot's buffer) */
-  if (t->bs.len && t->bs.area < CHS_AREAS && t->bmp_shown[t->bs.area]) t->bmp_redo = (uint8_t)(t->bs.area + 1);
+  /* the picture in the junction view goes again on the new type, from its compressed copy (still in the slot's buffer); not when no
+   * picture can go any more (it would go as type 0) */
+  if (t->bs.len && t->bs.area < CHS_AREAS && t->bmp_shown[t->bs.area] && t->c05_high != C05H_FAILED)
+    t->bmp_redo = (uint8_t)(t->bs.area + 1);
   draw_forget(c, t);
   t->redraw_due = 1;
   most_changed(c, CHS_CHG_CAPS);
@@ -480,6 +591,10 @@ static unsigned send_batch(struct most_ctx *c, struct most_term *t)
   f->busy = 0;
   f->answered = 0;
   f->sent_ms = most_now(c);
+  if (c->trace_left) {
+    c->trace_left--;
+    most_log(c, 1, "trace tx 82/%02x batch of %u calls, %u bytes", t->inst, (unsigned)taken, (unsigned)len);
+  }
   if (c->link->send_batch(c->link, t->host, t->inst, r, len) < 0) {
     unsigned i;
     for (i = 0; i < taken; i++) unnote(c, f->rk[i]);
@@ -512,7 +627,8 @@ int term_wait_left(struct most_ctx *c, struct most_term *t)
   const struct most_inflight *f = &t->inf;
   int32_t e;
   if (!c->pref_wait || !t->host || f->kind != INF_SINGLE || f->answered || t->qn < 2) return -1;
-  if (f->tx == 1 && t->tx_state == TXS_PROBE && c->pref_tx < 0) return -1; /* type 1 on probation waits for its answer */
+  if (MOST_TX_HIGH(f->tx) && t->tx_state == TXS_PROBE && c->pref_tx < 0) return -1; /* MOST High on probation waits for its answer */
+  if (f->c05_probe) return -1;                                                         /* so does the first picture on type 2 */
   e = chs_since(most_now(c), f->sent_ms);
   return e >= (int32_t)c->pref_wait ? 0 : (int)(c->pref_wait - e);
 }
@@ -547,18 +663,34 @@ void term_pump(struct most_ctx *c, struct most_term *t)
         f->answered = 0;
         f->busy = 0;
         f->sent_ms = now;
-        if (t->qn) send_single(c, t, q_at(t, 0), f->tx);
+        if (t->qn && send_single(c, t, q_at(t, 0), &f->tx) == MOST_SEND_REFUSED) c05_drop(c, t);
         return;
       }
-      if (f->tx == 1 && t->tx_state == TXS_PROBE && c->pref_tx < 0) { /* type 1 on probation: the first answer decides */
+      if (MOST_TX_HIGH(f->tx) && t->tx_state == TXS_PROBE && c->pref_tx < 0) { /* MOST High on probation: the first answer decides */
         if (f->answered && f->err) {
-          tx_failed(c, t, "a type 1 call refused");
+          tx_failed(c, t, "a type 2 call refused");
           return;
         }
         if (f->answered) {
           tx_ok(c, t);
         } else if (chs_since(now, f->sent_ms) >= 3000) {
-          tx_failed(c, t, "a type 1 call not answered in 3 s");
+          tx_failed(c, t, "a type 2 call not answered in 3 s");
+          return;
+        } else {
+          return;
+        }
+      }
+      if (f->c05_probe) { /* the first picture on type 2 of a terminal on type 0: its answer decides whether type 2 carries pictures */
+        if (f->answered && f->err) {
+          c05_failed(c, t, "the first picture call on type 2 refused");
+          return;
+        }
+        if (f->answered) {
+          f->c05_probe = 0;
+          t->c05_high = C05H_OK;
+          most_log(c, 1, "most: 82/%02x: pictures go as type 2 (the small calls on type %u)", t->inst, term_tx(c, t));
+        } else if (chs_since(now, f->sent_ms) >= MOST_C05_PROBE_MS) {
+          c05_failed(c, t, "the first picture call on type 2 not answered in 3 s");
           return;
         } else {
           return;
@@ -567,6 +699,7 @@ void term_pump(struct most_ctx *c, struct most_term *t)
       if (f->answered || chs_since(now, f->sent_ms) >= pace ||
           (c->pref_b2b && f->fkt == F_REMOVEALL && t->qn >= 2 && q_at(t, 1)->fkt == F_BITMAP)) {
         /* bmp_b2b: the clear's answer is not waited for (it comes while the picture is on its way and is ignored) */
+        if (f->fkt == F_BITMAP && f->answered && (f->busy || f->err) && t->bs.active) t->bs.lost = 1; /* busy after 5 tries, or refused */
         f->kind = INF_NONE;
         pop(t);
         continue;
@@ -629,8 +762,16 @@ void term_pump(struct most_ctx *c, struct most_term *t)
       f->answered = 0;
       f->busy = 0;
       f->refused = 0;
+      f->c05_probe = 0;
       f->sent_ms = now;
-      send_single(c, t, k, tx);
+      if (send_single(c, t, k, &f->tx) == MOST_SEND_REFUSED) { /* a picture that cannot go: never as type 0 */
+        c05_drop(c, t);
+        return;
+      }
+      /* a picture on type 2 while the terminal is on type 0 (or on no valid type) and type 2 is untried here: on probation */
+      if (k->fkt == F_BITMAP && MOST_TX_HIGH(f->tx) && t->c05_high == C05H_UNTRIED && !MOST_TX_HIGH(term_tx(c, t)) &&
+          term_tx(c, t) != 4)
+        f->c05_probe = 1;
     }
   }
 }
@@ -717,6 +858,10 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
   if (rx->fb != MOST_FB_HUD) return;
   t = term_of_inst(c, rx->inst);
   if (!t) return;
+  if (direct && rx->fkt == F_BITMAP && rx->src != self && (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR)) {
+    if (t->bmp_out) t->bmp_out--; /* the answer to one C05 call */
+    term_bmp_answer(t, rx);
+  }
   if (c->link->batch_tx1 && direct && rx->dst == self && rx->src != self && rx->fkt == F_BATCH && rx->n >= 2 &&
       rx->op != MOST_OP_ERRORACK &&
       rx->op != MOST_OP_ERROR) {
@@ -732,7 +877,10 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
       a.d = r + 4;
       a.n = rn;
       a.full = rn;
-      if (a.op == MOST_OP_RESULTACK || a.op == MOST_OP_ERRORACK || a.op == MOST_OP_ERROR) on_answer(c, t, &a);
+      if (a.op == MOST_OP_RESULTACK || a.op == MOST_OP_ERRORACK || a.op == MOST_OP_ERROR) {
+        on_answer(c, t, &a);
+        if (a.fkt == F_BITMAP) term_bmp_answer(t, &a);
+      }
       r += 4 + rn;
     }
     return;
@@ -783,6 +931,10 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
 
 void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
 {
+  if (c->trace_left && rx->fb == MOST_FB_HUD) {
+    c->trace_left--;
+    most_log(c, 1, "trace rx 82/%02x fkt %03x op %x from %04x, it came in at %u", rx->inst, rx->fkt, rx->op, rx->src, (unsigned)rx->ms);
+  }
   observe(c, rx, 1);
 }
 

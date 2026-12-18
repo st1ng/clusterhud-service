@@ -8,7 +8,7 @@
  * unit (hostname hu-omap), framebuffer class "framebuffer2" on pipeline 2. 800x480 is the frame the cluster's capture
  * takes, so the second entry of the context's display list is the video link. We put an application window of our
  * own on it, made the way the head unit's own navigation makes its video window (a car's capture, reference only):
- *   screen_create_context(APPLICATION) -> DISPLAY_COUNT, DISPLAYS -> the second entry, checked to be 800x480 (SIZE)
+ *   screen_create_context(WINDOW MANAGER; CHS_PIP_SCREEN_CONTEXT=0: APPLICATION) -> DISPLAY_COUNT, DISPLAYS -> the second entry, checked to be 800x480 (SIZE)
  *   -> screen_create_window -> DISPLAY, VISIBLE 0, ID_STRING, FORMAT RGBA8888, USAGE READ|WRITE, BUFFER_SIZE, SIZE,
  *   SOURCE_SIZE, POSITION, TRANSPARENCY (the window's own, 0), GLOBAL_ALPHA 255 -> screen_create_window_buffers(2)
  *   -> RENDER_BUFFERS, then POINTER and STRIDE of the back buffer.
@@ -219,7 +219,7 @@ static int scr_back(void **buf, uint8_t **px, int *stride)
 /* 1 the window is ready on the video-link display (invisible), 0 not (why says which call failed and its errno) */
 static int scr_open(char *why, unsigned cap)
 {
-  int n = 0, idx = PIP_SCREEN_DISPLAY, wh[2] = { 0, 0 }, stride = 0, r;
+  int n = 0, idx = PIP_SCREEN_DISPLAY, wh[2] = { 0, 0 }, stride = 0, r, ctxflag;
   void *buf = 0;
   uint8_t *px = 0;
   const char *e = getenv("CHS_PIP_SCREEN_DISPLAY");
@@ -229,7 +229,13 @@ static int scr_open(char *why, unsigned cap)
     return 0;
   }
   if (!scr_load(why, cap)) return 0;
-  if (Q.create_context(&Q.ctx, SCREEN_APPLICATION_CONTEXT) != 0) {
+  /* NBT-AAD (car-verified on a G30) opens the context with flag 1: the car's display manager refuses VISIBLE and ZORDER
+   * writes from an application context. CHS_PIP_SCREEN_CONTEXT=0 takes the application context again. */
+  {
+    const char *cx = getenv("CHS_PIP_SCREEN_CONTEXT");
+    ctxflag = cx && cx[0] == '0' && !cx[1] ? SCREEN_APPLICATION_CONTEXT : SCREEN_WINDOW_MANAGER_CONTEXT;
+  }
+  if (Q.create_context(&Q.ctx, ctxflag) != 0) {
     Q.ctx = 0;
     return scr_fail(why, cap, "screen_create_context");
   }

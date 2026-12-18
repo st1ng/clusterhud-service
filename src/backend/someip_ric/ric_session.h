@@ -19,6 +19,12 @@ uint32_t ric_session_handle(void);
 /* 1 while our guidance is on the cluster (description + guidance state "active" sent): the cluster shows the
  * picture-in-picture sink only inside its guidance view. */
 int      ric_session_guiding(void);
+/* The picture-in-picture back end holds a guidance view while a picture plays (1) and lets it go (0). With no app
+ * guidance, an empty placeholder view stands in (ric.c placeholder_on); an app's guidance replaces it. */
+void     ric_session_hold(uint8_t on);
+/* 1 when a session could be opened now (cluster reached, BMW's navigation idle): picture-in-picture is then
+ * available before any guidance exists, and the first picture asks for the view. */
+int      ric_session_can_open(void);
 /* Displays (bits 1 << CHS_DISPLAY_*) BMW's own navigation holds now (the guidance back end's factory source). */
 uint8_t  ric_session_factory(void);
 /* The family profile the guidance back end works with (pref, measured or generic). NULL before it is opened. */

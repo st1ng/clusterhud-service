@@ -394,6 +394,8 @@ static inline void chs_shared(const char *path, unsigned mode) { (void)path; (vo
  * transparency types". */
 #define SCREEN_APPLICATION_CONTEXT      0  /* [F] DT 0x101eec: screen_create_context(&ctx, 0) for its own window; LMS 0x12b0e0
                                             * passes 1 = SCREEN_WINDOW_MANAGER_CONTEXT (header: application 0, window manager 1<<0) */
+#define SCREEN_WINDOW_MANAGER_CONTEXT   1  /* [F] LMS 0x12b0e0 passes 1; NBT-AAD's car-verified PiP output opens its context with flag 1 because
+                                            * the car's display manager restricts VISIBLE / ZORDER writes from application contexts */
 #define SCREEN_PROPERTY_BUFFER_SIZE     5  /* [F] LMS 0x12550c, 0x1292b0 (named); EVA 0x1389ec (named error) */
 #define SCREEN_PROPERTY_DISPLAY        11  /* [F] LMS 0x129394 "screen_set_window_property_pv( win, SCREEN_PROPERTY_DISPLAY,
                                             * (void **)&dpy )"; EVA 0x1386d0 (named error): the value is a pointer to the handle */

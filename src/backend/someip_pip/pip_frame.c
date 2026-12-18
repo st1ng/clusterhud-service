@@ -105,16 +105,17 @@ unsigned pip_pl_switch_done(uint8_t *out, unsigned cap, uint8_t selection)
   return 2;
 }
 
-/* SOME/IP-SD: header (service FFFF, method 8100, client 0, notification) | flags C0 (reboot, unicast) 000000 |
- * entries length | FindService B009 | SubscribeEventgroup B009/1 v1 eg 1, option 0 | options length |
- * IPv4 endpoint option (length 9, type 04, ip, proto 06 TCP, port) */
-unsigned pip_sd_subscribe(uint8_t *out, unsigned cap, uint16_t session, uint32_t ip, uint16_t port, uint32_t ttl_s)
+/* One SubscribeEventgroup entry (B009 instance 1, major 1, eventgroup 1), one IPv4 TCP endpoint option: the 56 bytes
+ * NBT-AAD sends on a G30 (car-verified there). reboot: the SD "reboot" flag (0xC0 flags byte, else 0x40). ttl_s 0 =
+ * unsubscribe. */
+unsigned pip_sd_subscribe(uint8_t *out, unsigned cap, uint16_t session, uint8_t reboot, uint32_t ip, uint16_t port,
+                          uint32_t ttl_s)
 {
   uint8_t *p;
-  if (cap < 16 + 4 + 4 + 32 + 4 + 12) return 0;
+  if (cap < 16 + 4 + 4 + 16 + 4 + 12) return 0;
   pf_be16(out, 0xFFFF);
   pf_be16(out + 2, 0x8100);
-  pf_be32(out + 4, 8u + 4u + 4u + 32u + 4u + 12u);
+  pf_be32(out + 4, 8u + 4u + 4u + 16u + 4u + 12u);
   pf_be16(out + 8, 0);
   pf_be16(out + 10, session);
   out[12] = 1;                    /* protocol version */
@@ -122,17 +123,9 @@ unsigned pip_sd_subscribe(uint8_t *out, unsigned cap, uint16_t session, uint32_t
   out[14] = 0x02;                 /* notification */
   out[15] = 0;
   p = out + 16;
-  p[0] = 0xC0; p[1] = 0; p[2] = 0; p[3] = 0;
-  pf_be32(p + 4, 32);
+  p[0] = reboot ? 0xC0 : 0x40; p[1] = 0; p[2] = 0; p[3] = 0;
+  pf_be32(p + 4, 16);
   p += 8;
-  /* FindService */
-  p[0] = 0x00; p[1] = 0; p[2] = 0; p[3] = 0;
-  pf_be16(p + 4, PIP_SVC_SINK);
-  pf_be16(p + 6, 0xFFFF);
-  p[8] = 0xFF;
-  p[9] = (uint8_t)(ttl_s >> 16); p[10] = (uint8_t)(ttl_s >> 8); p[11] = (uint8_t)ttl_s;
-  pf_be32(p + 12, 0xFFFFFFFFu);
-  p += 16;
   /* SubscribeEventgroup, one option (index 0) */
   p[0] = 0x06; p[1] = 0; p[2] = 0; p[3] = 0x10;
   pf_be16(p + 4, PIP_SVC_SINK);
@@ -151,7 +144,7 @@ unsigned pip_sd_subscribe(uint8_t *out, unsigned cap, uint16_t session, uint32_t
   p[8] = 0;
   p[9] = 0x06;
   pf_be16(p + 10, port);
-  return 16u + 4u + 4u + 32u + 4u + 12u;
+  return 16u + 4u + 4u + 16u + 4u + 12u;
 }
 
 int pip_parse_switch(const uint8_t *pl, unsigned n, uint16_t *w, uint16_t *h, uint8_t *selection)

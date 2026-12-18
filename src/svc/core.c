@@ -39,6 +39,7 @@ static struct {
   struct chs_caps bcaps[SVC_MAX_BACKENDS];
   uint8_t  marker[SVC_MAX_BACKENDS];
   struct chs_env env;
+  uint8_t  bmp_free_due; /* a picture went out of the back end: the owners of bitmap areas are told once the queue is empty */
   struct chs_caps caps, base;
   uint8_t  caps_init;
   uint8_t  factory[CHS_DISPLAYS], fprev[CHS_DISPLAYS];
@@ -1000,6 +1001,7 @@ int chs_core_init(void)
   C.env.log = chs_log;
   C.env.pref = env_pref;
   C.env.changed = env_changed;
+  C.env.wake = ipc_wake;
   C.env.core = &C;
   prefs_load(&C.aenv, g_sess, &C.pf);
   svc_log_level = C.pf.log;
@@ -1028,6 +1030,27 @@ int chs_core_init(void)
   return 0;
 }
 
+/* CHS_EV_BITMAP_FREE (0.5.14): to the owner of each bitmap area whose picture stream has just ended (the back end raised CHS_CHG_PROBE).
+ * Not "the terminal is idle": other calls of the same terminal (texts, the guidance) are queued all the time, and a bitmap's next picture
+ * only needs the stream before it to be done (draw_bitmap answers CHS_E_BUSY for that alone). */
+static void bitmap_free_events(void)
+{
+  unsigned d, a;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    if (C.factory[d]) continue;
+    for (a = 0; a < CHS_AREAS; a++) {
+      struct area_st *S = &C.st[d][a];
+      const struct svc_session *s;
+      int i;
+      if (!S->sess || !S->drawn) continue;
+      i = be_route((uint8_t)d, (uint8_t)a, CHS_KIND_BITMAP);
+      if (i < 0) continue;
+      s = sess_by_id(S->sess);
+      if (s && (s->area[d][a].kinds & CHS_KIND_BITMAP)) ipc_event(s, CHS_EV_BITMAP_FREE, (uint8_t)d, (uint8_t)a, 0, "");
+    }
+  }
+}
+
 void chs_core_step(int timeout_ms)
 {
   uint32_t now;
@@ -1036,7 +1059,7 @@ void chs_core_step(int timeout_ms)
   ipc_poll(timeout_ms);
   now = svc_now();
   sess_housekeeping(now);
-  if (chs_since(now, C.last_tick) >= (int32_t)SVC_TICK_MS) {
+  if (ipc_woken() || chs_since(now, C.last_tick) >= (int32_t)SVC_TICK_MS) {
     C.last_tick = now;
     navwatch_step(now);
     for (i = 0; i < C.nbe; i++) C.be[i]->tick(C.ctx[i]);
@@ -1044,10 +1067,15 @@ void chs_core_step(int timeout_ms)
   if (C.dirty & CHS_CHG_PROBE) {
     C.dirty &= ~CHS_CHG_PROBE;
     probe_service(1);
+    C.bmp_free_due = 1;
   } else {
     probe_service(0);
   }
   core_pass();
+  if (C.bmp_free_due) {
+    C.bmp_free_due = 0;
+    bitmap_free_events();
+  }
   if (sess_count()) C.idle_since = now;
 }
 

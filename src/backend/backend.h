@@ -26,12 +26,14 @@ struct chs_profile_bitmap {
   int16_t  x_min, y_min, x_max, y_max;
   struct chs_box extended;
   uint32_t max_segment_bytes, max_picture_bytes;
-  uint32_t max_segment_ctrl_bytes; /* per call when bitmaps fall back to the control channel, 0 = same */
+  uint32_t max_segment_ctrl_bytes; /* per call on the control channel; unused since 0.5.17: no picture goes as type 0 */
   uint32_t max_segment_high_bytes; /* per C05 call on MOST High (types 1..3), 0 = 2002, at most MOST_SEG_HIGH_MAX (57344) */
   uint16_t video_w, video_h;
   uint8_t  video, video_codecs, video_decode;
   uint8_t  smooth;             /* format 0x81 with a fixed cut: Lee's sigma filter before it, stray pixels joined after (0.5.12;
                                 * render/c05.c); 0 = off (the switch bmp_smooth overrides it) */
+  uint8_t  layer16;            /* 1: a 0x83 picture may go as a layer of the changed pixels on the second picture surface (the F54 HUD draws it over the first, opaque); switch bmp_delta16 */
+  uint8_t  nominal_fixed;      /* 1: the nominal box is the profile's, never replaced by what ImageGetSize answers (6WB SIDE: 256 x 116) */
 };
 
 struct chs_profile_area {
@@ -60,7 +62,7 @@ struct chs_profile_handles {
   uint16_t frame2, frame3;              /* further frames (layer order in FAMILIES.md) */
   uint16_t junction[2];                 /* junction-view surfaces (SIDE / MAP) */
   uint16_t frame3_text[2];              /* texts of frame 3 */
-  uint16_t side_text[4];                /* further text handles (none known yet) */
+  uint16_t side_text[4];                /* further text handles of frame 3 (6WB: 0x29, its street line), emptied with the pictures of bmp_swap */
 };
 
 struct chs_profile_display {
@@ -91,7 +93,7 @@ struct chs_profile {
 
 #define CHS_QUIRK_POLY_FIRST_POINT 0x0001u /* drop points on a straight line before sending (MINI digital freeze) */
 #define CHS_QUIRK_NO_TX0           0x0002u /* type 0 is refused: no fallback below type 4 */
-#define CHS_QUIRK_BATCH_NO_C05     0x0004u /* 0x300 batch refuses C05: bitmaps go type 1 or control channel */
+#define CHS_QUIRK_BATCH_NO_C05     0x0004u /* 0x300 batch refuses C05: bitmaps go MOST High (type 2) or control channel */
 #define CHS_QUIRK_DOUBLE_ANSWER    0x0008u /* every SOME/IP request is answered twice (Supra) */
 #define CHS_QUIRK_KIND2_GREY       0x0010u /* polygon kind 2 is always grey: use kind 3 (6WB) */
 /* 0x0020 was CHS_QUIRK_NEEDS_SETVIS (6WB, SetVisibility as well as the buffer swap): removed in 0.5.11, the swap shows the plane */
@@ -100,6 +102,7 @@ struct chs_profile {
 #define CHS_QUIRK_C05_BGR          0x0100u /* C05 0x83 pictures show red and blue swapped: sent blue first (MINI digital) */
 #define CHS_QUIRK_FRAMES_EXCL      0x0400u /* the guidance frame and the junction view (MAP) never show together: the map wins while up (MINI digital) */
 #define CHS_QUIRK_KOMBI_NAV        0x0200u /* the cluster shows pictures only with its navigation view selected: E0/0 702 Set 0x0400 first (MINI digital) */
+#define CHS_QUIRK_BMP_SWAP         0x0800u /* bitmaps: every picture whole, into the hidden one of the two surfaces, then shown with its frame and swapped (6WB HUD, car) */
 
 const struct chs_profile *chs_profile_find(const char *family); /* NULL if unknown */
 const struct chs_profile *chs_profile_generic(uint8_t transport);
@@ -115,6 +118,8 @@ struct chs_env {
   /* Tells the core that capabilities, the factory flag or night changed. */
   void     (*changed)(void *core, uint32_t what);
   void     *core;
+  /* (0.5.14; last, so the positional initialisers of the tests stay as they are) From any thread: the service thread is to run its back ends' tick now, not at its next 50 ms one (an answer came in). */
+  void     (*wake)(void);
 };
 #define CHS_CHG_CAPS    0x01u
 #define CHS_CHG_FACTORY 0x02u

@@ -118,4 +118,32 @@ WEAK int chs_c05_rle32s(const struct chs_picture *p, uint8_t colours, uint16_t r
   g_stub_bits = rgb_bits;
   return fake_c05(p, out, max);
 }
+WEAK void chs_c05_px16(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *scratch)
+{
+  (void)p, (void)colours, (void)bgr, (void)scratch;
+}
+WEAK uint32_t chs_c05_delta16(const uint8_t *np, const uint8_t *base, uint32_t w, uint32_t h, struct chs_delta *d, uint8_t *dst)
+{
+  (void)np, (void)base, (void)w, (void)h, (void)dst;
+  memset(d, 0, sizeof *d);
+  return 0;
+}
+WEAK int chs_c05_rle16px(const uint8_t *px, uint32_t w, uint32_t h, uint8_t *out, uint32_t max)
+{
+  uint32_t n = w * h / 4;
+  (void)px;
+  if (!n) n = 1;
+  if (n > max) return -(int)n;
+  memset(out, 0x5A, n);
+  return (int)n;
+}
+WEAK uint32_t chs_c05_delta32(const struct chs_picture *p, const uint32_t *base, uint16_t rgb_bits, struct chs_delta *d, uint32_t *dst)
+{
+  (void)p;
+  (void)base;
+  (void)rgb_bits;
+  (void)dst;
+  memset(d, 0, sizeof *d);
+  return 0;
+}
 #endif

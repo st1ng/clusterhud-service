@@ -37,7 +37,7 @@ static void setup(int ndisp, int w1, int h1, int stride, const char *fail)
 static void test_open_sequence(void)
 {
   const char *want =
-    "create_context 0;ctx_get_iv 59;ctx_get_pv 60;disp_get_iv d1 40;create_window;win_set_pv 11 d1;"
+    "create_context 1;ctx_get_iv 59;ctx_get_pv 60;disp_get_iv d1 40;create_window;win_set_pv 11 d1;"
     "win_set_iv 51 0;win_set_cv 20 268444456;win_set_iv 14 8;win_set_iv 48 6;win_set_iv 5 800 480;win_set_iv 40 800 480;"
     "win_set_iv 42 800 480;win_set_iv 35 0 0;win_set_iv 46 0;win_set_iv 16 255;create_buffers 2;"
     "win_get_pv 37;buf_get_pv b0 34;buf_get_iv b0 44;";

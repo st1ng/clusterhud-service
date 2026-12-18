@@ -149,6 +149,8 @@ int  ipc_open(uint16_t port);
 void ipc_close(void);
 /* Waits up to timeout_ms, then handles every datagram that is waiting. */
 void ipc_poll(int timeout_ms);
+void ipc_wake(void);  /* from any thread: ipc_poll returns and ipc_woken() says so (0.5.14) */
+int  ipc_woken(void); /* 1 once after each ipc_wake */
 void ipc_send(const struct chs_addr *to, uint16_t type, uint32_t session, uint32_t seq, const void *pl, unsigned n);
 void ipc_event(const struct svc_session *s, uint8_t type, uint8_t display, uint8_t area, uint8_t detail, const char *app);
 void ipc_ack(const struct chs_addr *to, uint32_t session, uint32_t seq, int code, const struct chs_limit *lim);

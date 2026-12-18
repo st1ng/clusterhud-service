@@ -17,7 +17,7 @@
  * MINI digital showed one picture in 10-20 s. Car-proven for single calls (issue #41, MINI F56); whether payloads over 512 bytes (C05
  * type 1 segments of 2012) pass this stream is not known.
  *
- * batch_tx1 (switch batch_tx1, from the same branch's c610c54, untested in a car): the batch goes as our own 0x300 block in one type 1
+ * batch_tx1 (switch batch_tx1, from the same branch's c610c54, untested in a car): the batch goes as our own 0x300 block in one MOST High (type 2)
  * message (OpType 0 Set: length of the records u16, then the records); the J5's batching and its timer are left out.
  */
 #include "most_int.h"
@@ -74,7 +74,7 @@ static const struct chs_env *g_env;
 struct rxe {
   uint16_t src, dst, fkt, n;
   uint8_t fb, inst, op, normal;
-  uint32_t full, hash;
+  uint32_t full, hash, ms;
   uint8_t d[RX_DATA];
 };
 static struct rxe g_ring[RING];
@@ -223,11 +223,13 @@ static void onData(void *self, void *is)
       e->normal = (uint8_t)(tag == 2 && !(val >= 4 && val <= 9)); /* not the send status of a message of ours */
     }
     e->full = an;
+    e->ms = g_env && g_env->now_ms ? g_env->now_ms() : 0;
     e->hash = most_hash(p + 32, an);
     e->n = (uint16_t)(an > RX_DATA ? RX_DATA : an);
     memcpy(e->d, p + 32, e->n);
     __sync_synchronize();
     g_wr = w + 1;
+    if (g_env && g_env->wake) g_env->wake(); /* the answer is acted on now, not at the next 50 ms tick */
   }
 }
 
@@ -327,7 +329,7 @@ static int dsi_flush(struct most_link *l, uint16_t dst, uint8_t inst, uint16_t f
   return dsi_msg(l, dst, MOST_FB_HUD, inst, fkt, MOST_OP_STATUS, 0, 0, 4, MOST_TXC_FLUSH);
 }
 
-/* the records of a batch, each as its own type 4 message 1 ms apart; with batch_tx1 all of them as one type 1 message to 0x300 */
+/* the records of a batch, each as its own type 4 message 1 ms apart; with batch_tx1 all of them as one type 2 message to 0x300 */
 static int dsi_send_batch(struct most_link *l, uint16_t dst, uint8_t inst, const uint8_t *rec, uint32_t n)
 {
   uint32_t i = 0;
@@ -337,7 +339,7 @@ static int dsi_send_batch(struct most_link *l, uint16_t dst, uint8_t inst, const
     b[0] = (uint8_t)(n >> 8);
     b[1] = (uint8_t)n;
     memcpy(b + 2, rec, n);
-    return dsi_msg(l, dst, MOST_FB_HUD, inst, F_BATCH, MOST_OP_SET, b, 2 + n, 1, 0);
+    return dsi_msg(l, dst, MOST_FB_HUD, inst, F_BATCH, MOST_OP_SET, b, 2 + n, MOST_TX_ASYNC, 0);
   }
   while (i + 4 <= n) {
     uint32_t len = (uint32_t)(rec[i + 2] << 8 | rec[i + 3]);
@@ -367,6 +369,7 @@ static int dsi_poll(struct most_link *l, struct most_rx *rx)
   rx->n = e->n;
   rx->full = e->full;
   rx->hash = e->hash;
+  rx->ms = e->ms;
   rx->d = e->d;
   g_rd = r + 1; /* the entry may be written again only after the next poll: the ring has 63 more */
   return 1;

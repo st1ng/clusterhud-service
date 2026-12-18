@@ -274,12 +274,13 @@ static void fill_probe(const struct chs_profile *pr, const struct chs_profile_bi
   out->extended_covers = b->extended_covers;
   out->max_segment_bytes = b->max_segment_bytes;
   /* the MOST back end's rule on its default type 4 (draw.c bmp_seg_rule), so the same family reports the same figures on both:
-   * bitmaps that never go in a batch (BATCH_NO_C05, or bmp.most_tx 1) go as type 1 in segments of max_segment_high_bytes, else 2002;
-   * the others in the batch, 390 bytes a record. Up to 0.5.10 the profile's max_segment_bytes (the 6WB's 2002 against 57344). */
+   * bitmaps that never go in a batch (BATCH_NO_C05, or bmp.most_tx 1..3) go as type 2, the MOST High type, in segments of
+   * max_segment_high_bytes, else 2002; the others in the batch, 390 bytes a record. A picture never goes as type 0 (0.5.17). Up to
+   * 0.5.16 this reported type 1 for the first and type 4 for MINI digital (bmp.most_tx 2). */
   if (pr && b->c05_format) {
     uint32_t big = b->max_segment_high_bytes ? b->max_segment_high_bytes : 2002;
-    if ((pr->quirks & CHS_QUIRK_BATCH_NO_C05) || b->most_tx == 1) {
-      out->most_tx = 1;
+    if ((pr->quirks & CHS_QUIRK_BATCH_NO_C05) || (b->most_tx >= 1 && b->most_tx <= 3)) {
+      out->most_tx = 2;
       out->max_segment_bytes = big;
     } else {
       out->most_tx = 4;

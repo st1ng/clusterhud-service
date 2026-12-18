@@ -4,6 +4,8 @@
 uint32_t svc_epoch;
 
 static int g_fd = -1;
+static uint16_t g_port;
+static volatile int g_woken;
 static uint32_t g_evseq;
 
 static union { uint64_t align; uint8_t b[CHS_MAX_DGRAM + 8]; } g_rx, g_tx;
@@ -24,6 +26,7 @@ static union {
 
 int ipc_open(uint16_t port)
 {
+  g_port = port;
   g_fd = chs_net_open(port);
   return g_fd >= 0 ? 0 : g_fd;
 }
@@ -287,6 +290,26 @@ static void on_datagram(unsigned n, const struct chs_addr *from)
     return;
   }
   on_request(&h, from, s);
+}
+
+/* A back end's thread has an answer: one byte to our own port ends the wait in ipc_poll (a datagram shorter than a header is dropped by
+ * on_datagram) and the flag makes the loop run the back ends' tick at once. */
+void ipc_wake(void)
+{
+  struct chs_addr self;
+  if (g_fd < 0) return;
+  self.ip = 0x7F000001u;
+  self.port = g_port;
+  self.pad = 0;
+  g_woken = 1;
+  chs_net_send(g_fd, "W", 1, &self);
+}
+
+int ipc_woken(void)
+{
+  int w = g_woken;
+  g_woken = 0;
+  return w;
 }
 
 void ipc_poll(int timeout_ms)

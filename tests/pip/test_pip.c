@@ -42,7 +42,7 @@ static int pref(const char *k, char *v, unsigned n)
   if (!strcmp(k, "family") && g_family) { snprintf(v, n, "%s", g_family); return 0; }
   return -1;
 }
-static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0 };
+static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0, 0 };
 
 /* ---- the B009 / SD / video stand-ins ---- */
 struct fake_sink {
@@ -50,7 +50,7 @@ struct fake_sink {
   uint16_t port, sd_port, vid_port;
   uint8_t sel; uint16_t w, h;
   int send_on_sub;        /* an event after every subscription (as the cluster does) */
-  int subs, answers, events_sent, refuse_accept;
+  int subs, unsubs, answers, events_sent, refuse_accept;
   uint8_t last_answer[2];
   uint16_t sub_port; uint32_t sub_ip; uint32_t sub_ttl;
   uint8_t in[4096]; uint32_t in_have;
@@ -133,12 +133,14 @@ static void sink_step(void)
     if (S.cfd >= 0) fcntl(S.cfd, F_SETFL, fcntl(S.cfd, F_GETFL, 0) | O_NONBLOCK);
   }
   while ((n = recv(S.sd, b, sizeof b, 0)) > 0) {
-    /* FindService + SubscribeEventgroup + endpoint option, docs/PIP_MODELS.md section 5 */
-    if (n >= 72 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0x81 && b[3] == 0x00 && b[40] == 0x06) {
+    /* SubscribeEventgroup + endpoint option, docs/PIP_MODELS.md section 5 (ttl 0: an unsubscribe, counted apart) */
+    if (n >= 56 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0x81 && b[3] == 0x00 && b[24] == 0x06) {
+      uint32_t ttl = ((uint32_t)b[33] << 16) | ((uint32_t)b[34] << 8) | b[35];
+      if (!ttl) { S.unsubs++; continue; }
       S.subs++;
-      S.sub_ttl = ((uint32_t)b[49] << 16) | ((uint32_t)b[50] << 8) | b[51];
-      S.sub_ip = ((uint32_t)b[64] << 24) | ((uint32_t)b[65] << 16) | ((uint32_t)b[66] << 8) | b[67];
-      S.sub_port = (uint16_t)((b[70] << 8) | b[71]);
+      S.sub_ttl = ttl;
+      S.sub_ip = ((uint32_t)b[48] << 24) | ((uint32_t)b[49] << 16) | ((uint32_t)b[50] << 8) | b[51];
+      S.sub_port = (uint16_t)((b[54] << 8) | b[55]);
       if (S.send_on_sub) sink_event();
     }
   }
@@ -285,6 +287,21 @@ static uint32_t last_desc_element(void)
 
 static int count_method(uint16_t method) { return fake_count(&F, method); }
 
+/* the upper word of guiding-step threshold k (0..3) of the last ManeuverState (000A, model type 22) the fake B006 received:
+ * 0x408F4000 = 1000 m, 0x412E8480 = 1000 km, 0x40690000 = 200 m */
+static uint32_t last_threshold_hi(unsigned k)
+{
+  int i;
+  for (i = F.n - 1; i >= 0; i--) {
+    const struct fc_msg *m = &F.msg[i];
+    if (m->method == 0x000A && m->len >= 22 + 32 && m->pl[8] == 0x22) {
+      const uint8_t *e = m->pl + 22 + 8 * k;
+      return ((uint32_t)e[0] << 24) | ((uint32_t)e[1] << 16) | ((uint32_t)e[2] << 8) | e[3];
+    }
+  }
+  return 0xDEADBEEF;
+}
+
 static void bars(uint32_t *px, unsigned w, unsigned h)
 {
   static const uint32_t c[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
@@ -317,10 +334,9 @@ static void test_golden(void)
     0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF,
     0xFF, 0xFF, 0xFF };
-  static const uint8_t sd[72] = {
-    0xFF, 0xFF, 0x81, 0x00, 0, 0, 0, 0x40, 0, 0, 0, 7, 1, 1, 0x02, 0,
-    0xC0, 0, 0, 0, 0, 0, 0, 0x20,
-    0x00, 0, 0, 0, 0xB0, 0x09, 0xFF, 0xFF, 0xFF, 0, 0, 3, 0xFF, 0xFF, 0xFF, 0xFF,
+  static const uint8_t sd[56] = {
+    0xFF, 0xFF, 0x81, 0x00, 0, 0, 0, 0x30, 0, 0, 0, 7, 1, 1, 0x02, 0,
+    0xC0, 0, 0, 0, 0, 0, 0, 0x10,
     0x06, 0, 0, 0x10, 0xB0, 0x09, 0, 1, 1, 0, 0, 3, 0, 0, 0, 1,
     0, 0, 0, 0x0C, 0, 9, 0x04, 0, 127, 0, 0, 1, 0, 0x06, 0xD4, 0x31 };
   static const uint8_t ev[13] = { 0x3F, 0xF0, 0, 0, 0, 0, 0, 0, 0x02, 0x6C, 0x01, 0x39, 0x01 };
@@ -343,8 +359,9 @@ static void test_golden(void)
     CHECK(pip_pl_attach(b, sizeof b, 0xC8, PIP_UNSET) == 71 && !memcmp(b, off, 71));
   }
   CHECK(pip_pl_switch_done(b, sizeof b, 1) == 2 && b[0] == 1 && b[1] == 0);
-  CHECK(pip_sd_subscribe(b, sizeof b, 7, 0x7F000001, 54321, 3) == 72 && !memcmp(b, sd, 72));
-  CHECK(pip_sd_subscribe(b, 71, 7, 0, 0, 3) == 0);
+  CHECK(pip_sd_subscribe(b, sizeof b, 7, 1, 0x7F000001, 54321, 3) == 56 && !memcmp(b, sd, 56));
+  CHECK(pip_sd_subscribe(b, 55, 7, 1, 0, 0, 3) == 0);
+  CHECK(pip_sd_subscribe(b, sizeof b, 7, 0, 0x7F000001, 54321, 0) == 56 && b[16] == 0x40 && b[35] == 0); /* no reboot flag; ttl 0 = unsubscribe */
   CHECK(pip_parse_switch(ev, 13, &w, &h, &sel) == 0 && w == 620 && h == 313 && sel == 1);
   CHECK(pip_parse_switch(ev, 12, &w, &h, &sel) < 0);
   CHECK(pip_display_of(1) == CHS_DISPLAY_CLUSTER && pip_display_of(0) == CHS_DISPLAY_HUD &&
@@ -411,16 +428,17 @@ static void test_flow(void)
   pump(600);
   pip_get_stats(&ps);
   CHECK(ps.sink_state == PS_CONNECTED && S.subs >= 1);
-  CHECK(S.sub_ip == 0x7F000001 && S.sub_port != 0 && S.sub_ttl == 3);
+  CHECK(S.sub_ip == 0x7F000001 && S.sub_port != 0 && S.sub_ttl == 30);
   CHECK(S.answers == 1 && S.last_answer[0] == 0 && S.last_answer[1] == 0); /* HUD, status 0 */
-  pump(4000);
+  pump(11000);
   CHECK(S.subs >= 2 && S.answers == 1);       /* renewed; the same event is not answered again */
   /* installed on both displays, sink on the HUD (MEASURED), not available before our guidance shows */
   memset(&caps, 0, sizeof caps);
   P->caps(g_pctx, &caps);
   CHECK(caps.display[0].installed && caps.display[1].installed);
   CHECK(caps.display[0].area[CHS_AREA_MAP].installed == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
-  CHECK(caps.display[1].area[CHS_AREA_MAP].available == 0);
+  /* no guidance of an app yet: the area is available all the same, a picture brings its own view (test_no_guidance) */
+  CHECK(caps.display[1].area[CHS_AREA_MAP].available == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
   CHECK(P->bitmap_probe(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &bi) == 1 && bi.supported && bi.video == 1 &&
         bi.source == CHS_SRC_MEASURED && bi.video_w == 277 && bi.video_h == 160 &&
         bi.video_codecs == (1u << CHS_CODEC_RAW_BGRA) && bi.video_decode == 0);
@@ -433,6 +451,7 @@ static void test_flow(void)
   pump(500);
   CHECK(ric_session_guiding());
   CHECK(last_desc_element() == 0xFFFFFFFFu);  /* no picture yet: the description names nothing */
+  CHECK(last_threshold_hi(2) == 0x408F4000u);  /* and the third guiding-step threshold is the arrow's 1000 m */
   memset(&caps, 0, sizeof caps);
   P->caps(g_pctx, &caps);
   CHECK(caps.display[1].area[CHS_AREA_MAP].available == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
@@ -461,6 +480,9 @@ static void test_flow(void)
   CHECK(count_method(0x000B) == 1 && fake_last(&F, 0x000B)->pl[8] == 0x07 && fake_last(&F, 0x000B)->pl[16] == 6 &&
         fake_last(&F, 0x000B)->pl[35] == 0x02 && fake_last(&F, 0x000B)->pl[38] == 0x00);
   CHECK(last_desc_element() == PIP_JUNC_ID);   /* the description names the detailed maneuver */
+  /* with the video the third threshold is 1000 km, so 300 m (and any distance) is guiding level 3, where the cluster switches
+   * its video input on; the fourth stays 200 m */
+  CHECK(last_threshold_hi(2) == 0x412E8480u && last_threshold_hi(3) == 0x40690000u);
   {
     int at_chk = -1, at_res = -1, at_att = -1;
     for (i = n006; i < F.n; i++) {
@@ -516,12 +538,66 @@ static void test_flow(void)
   pump(200);
   CHECK(count_method(0x000B) == 3 && fake_last(&F, 0x000B)->pl[35] == 0xFF && fake_last(&F, 0x000B)->pl[38] == 0xFF);
   CHECK(last_desc_element() == 0xFFFFFFFFu);
+  CHECK(last_threshold_hi(2) == 0x408F4000u);  /* the arrow's thresholds again */
   pip_get_stats(&ps);
   CHECK(!ps.playing && !ps.element_on);
   close_all();
 }
 
 /* BMW's navigation guides: no answer, no B006 message, no frame */
+/* a picture with no app guidance at all: the first one holds an empty view (answered BUSY until it is up), then the frames
+ * flow; when the picture stops the view goes again */
+static void test_no_guidance(void)
+{
+  struct chs_video v;
+  struct chs_picture pic;
+  struct pip_stats ps;
+  static uint32_t px[320 * 240];
+  int i, r = CHS_E_BUSY;
+  open_all(1);
+  pump(600);
+  CHECK(!ric_session_guiding() && ric_session_can_open());
+  bars(px, 320, 240);
+  memset(&v, 0, sizeof v);
+  v.codec = CHS_CODEC_RAW_BGRA; v.w = 320; v.h = 240; v.bytes = 320 * 240 * 4; v.data = px;
+  CHECK(P->video_start(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v) == CHS_E_BUSY);   /* the view is not up yet */
+  for (i = 0; i < 40 && r != CHS_OK; i++) {
+    pump(100);
+    r = P->video_push(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v);
+  }
+  CHECK(r == CHS_OK && ric_session_guiding());
+  pump(300);
+  CHECK(last_desc_element() == PIP_JUNC_ID && count_method(0x000B) == 1);
+  CHECK(S.frames >= 1 && S.frame[4] == 0);
+  /* a still picture takes the same way */
+  memset(&pic, 0, sizeof pic);
+  pic.w = 320; pic.h = 240; pic.stride = 320 * 4; pic.argb = px;
+  for (i = 0, r = CHS_E_BUSY; i < 20 && r != CHS_OK; i++) {
+    pump(100);
+    r = P->show_bitmap(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &pic, 0);
+  }
+  CHECK(r == CHS_OK);
+  /* an app's guidance comes and goes while the picture plays: the view stays */
+  {
+    struct chs_guidance g;
+    guidance(&g, 300);
+    CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
+    pump(300);
+    CHECK(ric_session_guiding());
+    g.state = CHS_NAV_INACTIVE;
+    CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
+    pump(300);
+    CHECK(ric_session_guiding() && last_desc_element() == PIP_JUNC_ID);
+  }
+  /* the picture stops: the view goes (a cancel), the description no longer names the element */
+  P->video_stop(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP);
+  pump(500);
+  CHECK(!ric_session_guiding());
+  pip_get_stats(&ps);
+  CHECK(!ps.playing && !ps.element_on);
+  close_all();
+}
+
 static void test_factory(void)
 {
   struct chs_guidance g;
@@ -670,6 +746,7 @@ int main(void)
   test_golden();
   test_compose();
   test_flow();
+  test_no_guidance();
   test_factory();
   test_no_output();
   test_nonblocking();

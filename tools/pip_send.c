@@ -1,7 +1,7 @@
 /* pip_send - shows a test pattern in the map area of a G-series High cluster (emulated or real) through the
  * someip-pip back end, for N seconds. Host tool.
  *
- *   pip_send [-f family] [-a ip:port] [-s ip:port] [-d ip:port] [-o ip:port] [-t seconds] [-r fps] [-m metres] [-q]
+ *   pip_send [-f family] [-a ip:port] [-s ip:port] [-d ip:port] [-o ip:port] [-t seconds] [-r fps] [-m metres] [-n] [-q]
  *     -f   family profile (default g30-high); -f '' sets no `family` pref, as a unit without one: the back ends then
  *          measure the family (the display sink's size) or fall back to generic-someip
  *     -a   B006 guidance service (CHS_RIC_ADDR; an HMIEmu run: its announced `tcp` port for 30502)
@@ -108,10 +108,11 @@ int main(int argc, char **argv)
   void *rc = 0, *pc = 0;
   unsigned secs = 30, fps = 5, metres = 300, i;
   uint32_t end, next_frame = 0, next_print = 0, frame = 0, refused = 0;
-  int started = -1;
+  int started = -1, no_guidance = 0;
   for (i = 1; i < (unsigned)argc; i++) {
     const char *a = argv[i], *val = i + 1 < (unsigned)argc ? argv[i + 1] : 0;
     if (!strcmp(a, "-q")) { g_quiet = 1; continue; }
+    if (!strcmp(a, "-n")) { no_guidance = 1; continue; }
     if (!val) goto usage;
     if (!strcmp(a, "-f")) snprintf(g_family, sizeof g_family, "%s", val);
     else if (!strcmp(a, "-a")) set_env("CHS_RIC_ADDR", val);
@@ -144,7 +145,7 @@ int main(int argc, char **argv)
   g.raw_type = 0xFFFF;
   g.index = 1;
   snprintf(g.road, sizeof g.road, "Main Street");
-  chs_backend_ric.show_guidance(rc, CHS_DISPLAY_CLUSTER, &g); /* goes out once the session is open */
+  if (!no_guidance) chs_backend_ric.show_guidance(rc, CHS_DISPLAY_CLUSTER, &g); /* goes out once the session is open */
   end = t_now() + secs * 1000u;
   while ((int32_t)(t_now() - end) < 0) {
     uint32_t now = t_now();

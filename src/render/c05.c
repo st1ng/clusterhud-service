@@ -209,6 +209,24 @@ static int smooth32(const struct chs_picture *p, const uint8_t *lut, uint32_t *b
   return 1;
 }
 
+/* the fixed cut of a 0x81 picture (rgb_bits 0xRGB, bits kept a channel) as 3 x 256 bytes, or 0 when it changes nothing */
+static const uint8_t *lut_prepare(uint16_t rgb_bits)
+{
+  uint32_t c, i, any = 0;
+  if (!rgb_bits)
+    return 0;
+  for (c = 0; c < 3; c++) {
+    uint32_t n = rgb_bits >> (8 - 4 * c) & 15u;
+    if (n >= 1 && n <= 7) {
+      lut_bits(q_lut32 + 256 * c, n);
+      any = 1;
+    } else
+      for (i = 0; i < 256; i++)
+        q_lut32[256 * c + i] = (uint8_t)i;
+  }
+  return any ? q_lut32 : 0;
+}
+
 int chs_c05_rle32(const struct chs_picture *p, uint8_t *out, uint32_t max, uint8_t *scratch)
 {
   return chs_c05_rle32x(p, 0, 0, out, max, scratch);
@@ -245,21 +263,10 @@ int chs_c05_rle32s(const struct chs_picture *p, uint8_t colours, uint16_t rgb_bi
       }
     q_reduce(scratch, W * H, colours);
     s.s16 = scratch;
-  } else if (rgb_bits) { /* fixed cut: 0xRGB, bits kept per channel; 8 (or 0) = the channel untouched */
-    uint32_t c, any = 0;
-    for (c = 0; c < 3; c++) {
-      uint32_t n = rgb_bits >> (8 - 4 * c) & 15u;
-      if (n >= 1 && n <= 7) {
-        lut_bits(q_lut32 + 256 * c, n);
-        any = 1;
-      } else
-        for (i = 0; i < 256; i++)
-          q_lut32[256 * c + i] = (uint8_t)i;
-    }
-    if (any)
-      s.lut = q_lut32;
+} else { /* fixed cut: 0xRGB, bits kept per channel; 8 (or 0) = the channel untouched */
+    s.lut = lut_prepare(rgb_bits);
     /* smoothing: only with a cut (without one the smoothed shades would still all differ) and with room for the picture */
-    if (any && smooth && scratch && ((uint32_t)(unsigned long)scratch & 3u) == 0 && smooth32(p, q_lut32, (uint32_t *)(void *)scratch))
+    if (s.lut && smooth && scratch && ((uint32_t)(unsigned long)scratch & 3u) == 0 && smooth32(p, q_lut32, (uint32_t *)(void *)scratch))
       s.s32 = (const uint32_t *)(const void *)scratch;
   }
   w.out = out;
@@ -297,6 +304,64 @@ int chs_c05_rle32s(const struct chs_picture *p, uint8_t colours, uint16_t rgb_bi
   while (w.n & 7u)
     put(&w, 0);
   return w.n > max ? -(int)w.n : (int)w.n;
+}
+
+
+/* What changed from `base` (a tightly packed ARGB copy of the picture before, same size) to p, both as the unit takes them (the fixed cut,
+ * alpha below the threshold = nothing drawn): the count, the box round it, and in dst (w x h of that box, if given) the changed pixels
+ * opaque and the rest 0, ready for a layer drawn over the base. a changed pixel that is nothing drawn now but was drawn (a layer cannot take it away) is opaque black in the layer, no light on a HUD; d->bad is kept for callers but no longer set
+ * in the base: a layer over the base cannot take a pixel away. */
+uint32_t chs_c05_delta32(const struct chs_picture *p, const uint32_t *base, uint16_t rgb_bits, struct chs_delta *d, uint32_t *dst)
+{
+  struct chs_picture bp;
+  struct src32 s, sb;
+  uint32_t i, j, W, H, x0, y0, x1, y1;
+  const uint8_t *lut;
+  chs_r_zero(d, sizeof *d);
+  if (!p || !p->argb || !base || !p->w || !p->h)
+    return 0;
+  W = p->w;
+  H = p->h;
+  bp = *p;
+  bp.stride = W * 4u;
+  bp.argb = base;
+  lut = lut_prepare(rgb_bits);
+  s.p = p;
+  s.s16 = 0;
+  s.s32 = 0; /* both as given (not smoothed): a layer is the difference of the pictures as sent */
+  s.lut = lut;
+  s.w = W;
+  sb = s;
+  sb.p = &bp;
+  x0 = W;
+  y0 = H;
+  x1 = y1 = 0;
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++) {
+      uint32_t a = px32(&s, i, j), b = px32(&sb, i, j);
+      if (a == b)
+        continue;
+      d->n++;
+      if (i < x0) x0 = i;
+      if (j < y0) y0 = j;
+      if (i >= x1) x1 = i + 1;
+      if (j >= y1) y1 = j + 1;
+    }
+  if (!d->n)
+    return 0;
+  d->x = (uint16_t)x0;
+  d->y = (uint16_t)y0;
+  d->w = (uint16_t)(x1 - x0);
+  d->h = (uint16_t)(y1 - y0);
+  if (dst) {
+    uint32_t bw = x1 - x0;
+    for (j = y0; j < y1; j++)
+      for (i = x0; i < x1; i++) {
+        uint32_t a = px32(&s, i, j), b = px32(&sb, i, j);
+        dst[(j - y0) * bw + (i - x0)] = a == b ? 0 : a ? (row_px(p, i, j) | 0xff000000u) : 0xff000000u; /* a pixel taken away: opaque black, which is no light on a HUD */
+      }
+  }
+  return d->n;
 }
 
 /* ---- 0x83 ------------------------------------------------------------------------------------------------------------------------- */
@@ -443,15 +508,11 @@ int chs_c05_rle16(const struct chs_picture *p, uint8_t colours, uint8_t *out, ui
   return chs_c05_rle16x(p, colours, 0, out, max, scratch);
 }
 
-int chs_c05_rle16x(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *out, uint32_t max, uint8_t *scratch)
+/* The picture as the unit takes it before coding: W x H pixels of 16 bits, high byte first, the top bit set where something is drawn, the colour
+ * cut (median cut to `colours`, 0 = none) done. `scratch` holds w x h x 2 bytes. */
+void chs_c05_px16(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *scratch)
 {
-  struct wr w;
-  uint32_t i, j, W, H, PW, k, hdr = 4;
-  if (!p || !p->argb || !p->w || !p->h || !scratch || (!out && max))
-    return 0;
-  W = p->w;
-  H = p->h;
-  PW = (W + 3u) & ~3u;
+  uint32_t i, j, W = p->w, H = p->h;
   for (j = 0; j < H; j++)
     for (i = 0; i < W; i++) {
       uint32_t v = row_px(p, i, j), a = v >> 24, px = 0; /* 1-5-5-5: the top bit is the pixel's alpha (test 2026-12-11; was 0x8000, black) */
@@ -463,6 +524,63 @@ int chs_c05_rle16x(const struct chs_picture *p, uint8_t colours, uint8_t bgr, ui
     }
   if (colours)
     q_reduce(scratch, W * H, colours);
+}
+
+int chs_c05_rle16x(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *out, uint32_t max, uint8_t *scratch)
+{
+  if (!p || !p->argb || !p->w || !p->h || !scratch || (!out && max))
+    return 0;
+  chs_c05_px16(p, colours, bgr, scratch);
+  return chs_c05_rle16px(scratch, p->w, p->h, out, max);
+}
+
+/* What changed from `base` to `np` (both w x h x 2 bytes as chs_c05_px16 made them): the count of differing pixels, the box round them
+ * widened to whole groups of 4 columns (a 0x83 picture is coded 4 pixels at a time, so a layer's width is a multiple of 4), and in dst the
+ * new pixels of that box (opaque: a pixel nothing is drawn in goes as black 0x8000, a layer cannot take a pixel away; columns beyond w are black as in the base). */
+uint32_t chs_c05_delta16(const uint8_t *np, const uint8_t *base, uint32_t W, uint32_t H, struct chs_delta *d, uint8_t *dst)
+{
+  uint32_t i, j, x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0, PW = (W + 3u) & ~3u;
+  chs_r_zero(d, sizeof *d);
+  if (!np || !base || !W || !H)
+    return 0;
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++)
+      if (np[2 * (j * W + i)] != base[2 * (j * W + i)] || np[2 * (j * W + i) + 1] != base[2 * (j * W + i) + 1]) {
+        n++;
+        if (i < x0) x0 = i;
+        if (j < y0) y0 = j;
+        if (i >= x1) x1 = i + 1;
+        if (j >= y1) y1 = j + 1;
+      }
+  if (!n)
+    return 0;
+  x0 &= ~3u;
+  x1 = (x1 + 3u) & ~3u;
+  if (x1 > PW)
+    x1 = PW;
+  d->n = n;
+  d->x = (uint16_t)x0;
+  d->y = (uint16_t)y0;
+  d->w = (uint16_t)(x1 - x0);
+  d->h = (uint16_t)(y1 - y0);
+  if (dst)
+    for (j = y0; j < y1; j++)
+      for (i = x0; i < x1; i++) {
+        uint32_t v = i < W ? (uint32_t)(np[2 * (j * W + i)] << 8 | np[2 * (j * W + i) + 1]) : 0x8000u;
+        if (!(v & 0x8000u))
+          v = 0x8000u;
+        dst[2 * ((j - y0) * (x1 - x0) + (i - x0))] = (uint8_t)(v >> 8);
+        dst[2 * ((j - y0) * (x1 - x0) + (i - x0)) + 1] = (uint8_t)v;
+      }
+  return n;
+}
+
+/* Codes W x H pixels as chs_c05_px16 made them (0x83); bytes written, or -needed when max is too small */
+int chs_c05_rle16px(const uint8_t *scratch, uint32_t W, uint32_t H, uint8_t *out, uint32_t max)
+{
+  struct wr w;
+  uint32_t i, j, PW, k, hdr = 4;
+  PW = (W + 3u) & ~3u;
   w.out = out;
   w.max = max;
   w.n = 0;

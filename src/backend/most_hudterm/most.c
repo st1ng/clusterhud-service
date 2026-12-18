@@ -7,8 +7,9 @@
  * (looks - fill, blink, colours, outlines - are the apps' settings). Read at open (env.pref); the first two are docs/ARCHITECTURE.md's,
  * the hud_* ones carried over from nbtevo-carplay-advanced 1.5.2 with the same names and values:
  *   family            the family by name (a profile of src/profile), no detection
- *   most_tx           0..4: that transmission type always, no probation and no fallback (2 and 3: the other MOST High types of
- *                     the head unit's DSI, sent like 1 but with their own number; for car tests)
+ *   most_tx           0, 2, 4: that transmission type always, no probation and no fallback; 1 and 3 (the other MOST High types of
+ *                     the head unit's DSI) are taken as 2, the type every MOST High call goes with. Pictures (C05) never go as type 0,
+ *                     whatever the value: with 0 they go as type 2 and only the other calls on the control channel (term.c)
  *   hud_comma         set: a comma in the distance stays a comma (else a point)
  *   hud_points        "<n>", 3..98: at most n points per polygon instead of the profile's figure (test switch; reported in area_info)
  *   hud_hide          "<handle> ...": up to 8 handles hidden with every picture (an F30 6WB's own bar 0x15 0x16)
@@ -19,7 +20,7 @@
 
 #define DEFAULT_HOME CHS_HOME_DEFAULT
 #define COMP_BYTES (160u * 1024u)    /* one compressed picture per terminal: the 6WB's slot is 135,540 bytes */
-#define SCRATCH_BYTES (512u * 1024u) /* rle32 of the 6WB's 482 x 211 extended box needs 406,808 */
+#define SCRATCH_BYTES (512u * 1024u) /* rle32 of a 482 x 211 picture (the 6WB's box up to 0.5.15) needs 406,808 */
 
 static struct most_ctx g_ctx;
 static struct most_call g_queue[2][MOST_QUEUE];
@@ -214,7 +215,7 @@ void most_bind_terms(struct most_ctx *c)
     t->used = 1;
     t->pace_ms = pd->pace_ms;
     if (!t->tx_kept) {
-      t->tx = pd->most_tx == 0xFF ? 4 : pd->most_tx;
+      t->tx = pd->most_tx == 0xFF ? 4 : MOST_TX_HIGH(pd->most_tx) ? MOST_TX_ASYNC : pd->most_tx;
       t->tx_state = TXS_PROBE;
     }
     if (t->box_src != CHS_SRC_MEASURED) {
@@ -287,7 +288,11 @@ static void read_prefs(struct most_ctx *c)
   c->pref_tx = -1;
   if (!most_pref_word(c, "most_tx", w, sizeof w) && w[0] >= '0' && w[0] <= '4' && !w[1]) {
     c->pref_tx = (int8_t)(w[0] - '0');
-    most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
+    if (MOST_TX_HIGH(c->pref_tx) && c->pref_tx != MOST_TX_ASYNC) {
+      most_log(c, 1, "most: transmission type %d (switch most_tx %d: MOST High always goes as type %d)", MOST_TX_ASYNC, c->pref_tx, MOST_TX_ASYNC);
+      c->pref_tx = MOST_TX_ASYNC;
+    } else
+      most_log(c, 1, "most: transmission type %d (switch most_tx)", c->pref_tx);
   }
   /* most_mix (on by default): on MOST High only the bitmap goes MOST High, the small calls on the control channel, as the BMW
    * navigation and Wayglass send them (2026-12-10: arrows seconds late with everything on type 1 while driving); most_mix 0:
@@ -320,19 +325,68 @@ static void read_prefs(struct most_ctx *c)
   c->pref_b2b = (uint8_t)!(most_pref_word(c, "bmp_b2b", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
   if (!c->pref_b2b) most_log(c, 1, "most: a bitmap's clear answered before its picture (switch bmp_b2b 0)");
   /* batch_tx1 (test switch, untested in a car; nbtevo-carplay-advanced issue #46 branch, its hud_tx 1): type 4 batches go as our own
-   * 0x300 block in one type 1 message, without the J5's batching and its timer (link_dsi.c) */
+   * 0x300 block in one MOST High message (type 2), without the J5's batching and its timer (link_dsi.c) */
   c->link->batch_tx1 = (uint8_t)(most_pref_word(c, "batch_tx1", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
-  if (c->link->batch_tx1) most_log(c, 1, "most: type 4 batches as our own 0x300 blocks, transmission type 1 (switch batch_tx1)");
+  if (c->link->batch_tx1) most_log(c, 1, "most: type 4 batches as our own 0x300 blocks, transmission type 2 (switch batch_tx1)");
   /* tester switch: a C05 replaces the slot's whole picture (HMIEmu 2026-12-11: MINI digital, 6WA, 6WB, 200 in a row without a
    * clear), so after the first picture the RemoveAll is left out: one call per picture instead of two */
+  {
+    uint32_t n = 0;
+    char *q = w;
+    if (most_pref_word(c, "most_trace", w, sizeof w) == 0)
+      while (*q >= '0' && *q <= '9') n = n * 10u + (uint32_t)(*q++ - '0');
+    c->trace_left = n;
+    if (n) most_log(c, 1, "most: DEV: the next %u HUD terminal calls and answers are logged (switch most_trace)", (unsigned)n);
+  }
+  /* 0x81 pictures as a layer of the changed pixels over the last whole one: always on (a switch value 0 is not taken), a layer is sent while it is at most 4 * 1006
+   * bytes (four MOST High frames) and smaller than the whole picture; switch bmp_delta "<bytes> [map 0|1] [seconds]": a number = the
+   * limit in bytes, the second number 0 leaves the map (video) out, the third is how often at least a whole picture goes as a new base
+   * (default 10, 0 = only when a layer would not do). The new base brings the picture back after the HUD lost it: its off / on button
+   * removes every picture and leaves frame 0x26 hidden (car, 6WB HUD of a BMW F33, issue 89), and a layer alone over nothing shows
+   * only the pixels that changed. */
+  c->pref_delta = 4u * 1006u;
+  c->delta_map = 1;
+  c->delta_base_s = 10;
+  {
+    int n = most_pref_num(c, "bmp_delta", v, 3);
+    /* forced on: a 0 (off) is not taken; the number is only the size limit */
+    if (n >= 1 && v[0]) c->pref_delta = v[0] > 60000u ? 60000u : v[0];
+    if (n >= 2) c->delta_map = v[1] != 0;
+    if (n == 3) c->delta_base_s = (uint16_t)(v[2] > 600u ? 600u : v[2]);
+  }
+  if (c->pref_delta) {
+    static const uint32_t zero[16];
+    struct chs_picture zp = { 0, 0, 4, 4, 16, zero, 0, 0, 0 };
+    int n = chs_c05_rle32x(&zp, 0, 0, c->empty32, sizeof c->empty32, 0);
+    if (n > 0)
+      c->empty_n = (uint16_t)n;
+    else
+      c->pref_delta = 0;
+  }
+  if (c->pref_delta)
+    most_log(c, 1, "most: 0x81 pictures of the junction view%s as a layer of what changed over the last whole one while it is at most %u bytes, a whole one at least every %u s (switch bmp_delta)",
+             c->delta_map ? " and of the map" : "", (unsigned)c->pref_delta, (unsigned)c->delta_base_s);
+  /* 0x83 pictures of the MINI F54 HUD as a layer: off by default (not seen in a car); switch bmp_delta16 "<bytes>" (same format as bmp_delta, "1" = the default size 4 * 1006) */
+  c->pref_delta16 = 0;
+  if (most_pref_num(c, "bmp_delta16", v, 1) == 1 && v[0]) c->pref_delta16 = v[0] == 1 ? 4u * 1006u : v[0] > 60000u ? 60000u : v[0];
+  if (c->pref_delta16) most_log(c, 1, "most: 0x83 pictures as a layer of what changed over the last whole one while it is at most %u bytes (switch bmp_delta16)", (unsigned)c->pref_delta16);
+  c->pref_layer = (uint8_t)(most_pref_word(c, "bmp_layer", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->pref_layer) most_log(c, 1, "most: DEV: a picture smaller than the box goes to the second surface, shown over the first (switch bmp_layer)");
+  /* bmp_swap: every picture whole into the hidden surface of the pair, then shown with its frame (CHS_QUIRK_BMP_SWAP, the 6WB's);
+   * "0" off (the 0.5.15 way: one surface, layers over it), "1" on for every family with two surfaces */
+  c->pref_swap = -1;
+  if (most_pref_word(c, "bmp_swap", w, sizeof w) == 0 && (w[0] == '0' || w[0] == '1') && !w[1]) {
+    c->pref_swap = (int8_t)(w[0] - '0');
+    most_log(c, 1, "most: pictures used in turn on two surfaces %s (switch bmp_swap)", c->pref_swap ? "on" : "off");
+  }
   c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
   if (c->pref_noclear) most_log(c, 1, "most: no clear before a bitmap once its slot shows one (switch bmp_noclear)");
   c->pref_bmp_tx4 = (uint8_t)(most_pref_word(c, "bmp_tx", w, sizeof w) == 0 && w[0] == '4' && !w[1]);
-  if (c->pref_bmp_tx4) most_log(c, 1, "most: bitmaps in the type 4 batches, not type 1 (switch bmp_tx 4)");
+  if (c->pref_bmp_tx4) most_log(c, 1, "most: bitmaps in the type 4 batches, not MOST High (switch bmp_tx 4)");
   c->pref_seg = 0;
   if (most_pref_num(c, "bmp_seg", v, 1) == 1 && v[0] >= 16 && v[0] <= MOST_SEG_HIGH_MAX) {
     c->pref_seg = (uint16_t)v[0];
-    most_log(c, 1, "most: bitmap segments of %u bytes on type 1 (switch bmp_seg)", (unsigned)c->pref_seg);
+    most_log(c, 1, "most: bitmap segments of %u bytes on MOST High (switch bmp_seg)", (unsigned)c->pref_seg);
   }
   c->pref_seg_max = 0;
   if (most_pref_num(c, "bmp_seg_max", v, 1) == 1 && v[0] >= MOST_SEG_MAX_MIN && v[0] <= MOST_SEG_HIGH_MAX) {
@@ -424,6 +478,10 @@ static void most_close(void *ctx)
   }
   most_state_unlink(c, "most_marker");
   c->link->close(c->link);
+  free(c->dl_base);
+  c->dl_base = 0;
+  free(c->dl_lay);
+  c->dl_lay = 0;
   free(c->comp);
   free(c->scratch);
   c->comp = c->scratch = 0;
@@ -510,6 +568,8 @@ static void most_caps(void *ctx, struct chs_caps *caps)
       ac->installed = k;
       ac->allowed = k;
       ac->available = av ? k : 0;
+      /* pictures never go as type 0: none while type 2 does not carry them on this terminal (0.5.17) */
+      if ((k & CHS_KIND_BITMAP) && !draw_bmp_ok(c, t, (uint8_t)a)) ac->available &= (uint8_t)~CHS_KIND_BITMAP;
       ac->shares = pd->area[a].shares;
       any |= k;
     }
@@ -550,6 +610,7 @@ static int most_area_info(void *ctx, uint8_t d, uint8_t a, struct chs_area_info 
   out->installed = pa->kinds & (uint8_t)~(CHS_KIND_VIDEO | CHS_KIND_GUIDANCE);
   out->allowed = out->installed;
   out->available = available(c, t) ? out->installed : 0;
+  if ((out->installed & CHS_KIND_BITMAP) && !draw_bmp_ok(c, t, a)) out->available &= (uint8_t)~CHS_KIND_BITMAP; /* never as type 0 */
   src = c->source;
   if (!(out->installed & CHS_KIND_DRAWING)) {
     out->source = src;
@@ -604,6 +665,8 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   uint32_t seg, est;
   memset(out, 0, sizeof *out);
   if (!b->supported) return;
+  seg = bmp_seg_bytes(c, t, b, &tx); /* type 2, or 4 in the batch; 0: type 2 does not carry pictures here and none goes as type 0 */
+  if (!seg) return;
   out->supported = 1;
   out->source = CHS_SRC_PROFILE;
   out->native_format = b->native_format;
@@ -621,10 +684,9 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   out->extended_covers = b->extended_covers;
   out->max_picture_bytes = b->max_picture_bytes;
   out->video = 0; /* video_* are not offered on MOST: an app sends pictures */
-  seg = bmp_seg_bytes(c, t, b, &tx);
   out->most_tx = tx == MOST_TX_TERM ? term_tx(c, t) : tx;
   out->max_segment_bytes = seg;
-  if (t->bmp_meas == 2) {
+  if (t->bmp_meas == 2 && !b->nominal_fixed) {
     out->nominal.x = 0;
     out->nominal.y = 0;
     out->nominal.w = t->bmp_w;
@@ -662,7 +724,7 @@ static int most_bitmap_probe(void *ctx, uint8_t d, uint8_t a, struct chs_bitmap_
   }
   b = &c->prof->display[d].area[a].bmp;
   fill_probe(c, t, b, out);
-  if (!b->supported || t->bmp_meas >= 2) return 1;
+  if (!out->supported || t->bmp_meas >= 2 || b->nominal_fixed) return 1;
   if (t->bmp_meas == 1) return 0;
   if (!available(c, t)) return 1;
   /* ImageGetSize on the surface, both forms (the F54 answers [h], the 6WB [h][01]) */

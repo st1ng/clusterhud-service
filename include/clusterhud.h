@@ -91,7 +91,10 @@ enum {
   CHS_EV_FACTORY,      /* BMW's own output holds the display; detail 1 = begin, 0 = end */
   CHS_EV_CAPS_CHANGED, /* ask chs_caps() again */
   CHS_EV_RESTARTED,    /* service came back; the library has resent the state */
-  CHS_EV_REFUSED       /* a content call was refused later; detail = -(CHS_E_*) */
+  CHS_EV_REFUSED,      /* a content call was refused later; detail = -(CHS_E_*) */
+  CHS_EV_BITMAP_FREE   /* (0.5.14) the unit has taken the last picture of display/area: the next one goes out at once. Sent to the
+                          owner of an area that shows a bitmap, when the back end has nothing waiting. An app that sends the next
+                          picture only on this event never has one replace another in the service's queue. Older services send none. */
 };
 
 struct chs_event {
@@ -403,7 +406,6 @@ int chs_draw(chs_t *c, uint8_t display, uint8_t area, const struct chs_drawing *
 /* ---- bitmaps and video ------------------------------------------------- */
 
 #define CHS_BMP_EXTENDED 0x01u /* origin and size are meant against the extended box */
-
 struct chs_bitmap {
   int16_t  x, y;        /* origin in the area, may be negative with CHS_BMP_EXTENDED */
   uint16_t w, h;

@@ -93,8 +93,9 @@ unsigned pip_pl_resource(uint8_t *out, unsigned cap, uint32_t handle, uint16_t w
 /* The detailed-maneuver model 0 with `resource` as its high-guidance picture (PIP_UNSET takes it away again). */
 unsigned pip_pl_attach(uint8_t *out, unsigned cap, uint32_t handle, uint32_t resource);
 unsigned pip_pl_switch_done(uint8_t *out, unsigned cap, uint8_t selection);
-/* A SOME/IP-SD message: FindService B009 + SubscribeEventgroup B009/1 eventgroup 1 with our TCP endpoint. */
-unsigned pip_sd_subscribe(uint8_t *out, unsigned cap, uint16_t session, uint32_t ip, uint16_t port, uint32_t ttl_s);
+/* A SOME/IP-SD message: SubscribeEventgroup B009/1 eventgroup 1 with our TCP endpoint (56 bytes; ttl 0 unsubscribes). */
+unsigned pip_sd_subscribe(uint8_t *out, unsigned cap, uint16_t session, uint8_t reboot, uint32_t ip, uint16_t port,
+                          uint32_t ttl_s);
 /* Parses an event 8001 payload: 0, or -1 when it is too short. */
 int  pip_parse_switch(const uint8_t *pl, unsigned n, uint16_t *w, uint16_t *h, uint8_t *selection);
 /* the display a selection means; CHS_DISPLAYS when none */

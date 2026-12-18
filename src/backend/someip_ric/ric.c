@@ -75,6 +75,7 @@ struct ric_ctx {
   uint8_t  frame[FRAME_MAX];
   struct ric_stats st;
   uint8_t  shown_logged, want_logged;
+  uint8_t  hold, placeholder;   /* hold: the picture-in-picture back end wants a guidance view; placeholder: ours is that view, no app's */
   uint32_t sum_next, sum_sent, sum_answers, sum_errors; /* the 30 s summary line */
 };
 
@@ -597,7 +598,7 @@ static const char *ric_state_name(uint8_t s)
  * which step it stops at */
 static void ric_log_flow(struct ric_ctx *r, uint32_t now)
 {
-  uint8_t want = r->want_m.active ? 1 : 0;
+  uint8_t want = r->want_m.active && !r->placeholder ? 1 : 0;
   if (want != r->want_logged) {
     r->want_logged = want;
     RLOG(r, 1, "ric: guidance %s (session %s%s)", want ? "arrived from an app" : "ended by the app", ric_state_name(r->state),
@@ -768,6 +769,42 @@ static int ric_factory_active(void *ctx, uint8_t d)
   return d < CHS_DISPLAYS ? (int)((r->factory >> d) & 1u) : 0;
 }
 
+/* The cluster shows the picture-in-picture sink only inside a guidance view (docs/PIP_MODELS.md section 7). While the
+ * picture-in-picture back end holds one (ric_session_hold) and no app guides, this empty view stands in: a turn in 0 m
+ * with no road, which the picture covers. An app's guidance replaces it and, when that ends, it comes back. */
+static void placeholder_on(struct ric_ctx *r)
+{
+  struct ric_model m;
+  struct chs_guidance g;
+  if (!r->prof || !r->codec->complete) return;
+  /* A left turn in 0 m and no road: the emulated cluster shows the picture only with a distance model (a guidance with the
+   * distance left out, ric_model.no_dist, or with a blank road, drew nothing there; docs/PIP_MODELS.md section 8, run n1-n5).
+   * The picture covers the arrow; the distance box shows "0 m". */
+  memset(&g, 0, sizeof g);
+  g.state = CHS_NAV_ACTIVE;
+  g.maneuver = CHS_MAN_TURN;
+  g.direction = CHS_DIR_LEFT;
+  g.raw_type = 0xFFFF;
+  g.index = 1;
+  ric_map(&g, &m);
+  m.element = r->element;
+  r->dirty &= ~(uint32_t)RIC_PART_CANCEL;
+  r->dirty |= r->sent_valid ? ric_model_diff(&m, &r->sent_m) : RIC_PARTS_ALL;
+  r->want_m = m;
+  r->session_wanted = 1;
+  r->placeholder = 1;
+  guidance_flush(r);
+  tx_flush(r);
+}
+
+static int app_wants(const struct ric_ctx *r)
+{
+  unsigned i;
+  for (i = 0; i < CHS_DISPLAYS; i++)
+    if (r->want[i]) return 1;
+  return 0;
+}
+
 static int ric_show_guidance(void *ctx, uint8_t d, const struct chs_guidance *g)
 {
   struct ric_ctx *r = (struct ric_ctx *)ctx;
@@ -781,11 +818,17 @@ static int ric_show_guidance(void *ctx, uint8_t d, const struct chs_guidance *g)
     r->want[d] = 0;
     for (i = 0; i < CHS_DISPLAYS; i++)
       if (r->want[i]) return CHS_OK;   /* still wanted on the other display */
+    if (r->hold) {
+      placeholder_on(r);               /* the picture still plays: the empty view stays */
+      return CHS_OK;
+    }
     if (r->shown || r->sent_valid) r->dirty = RIC_PART_CANCEL;
     r->want_m.active = 0;
+    r->placeholder = 0;
     return CHS_OK;
   }
   r->want[d] = 1;
+  r->placeholder = 0;
   /* one guidance session for the whole car: the cluster decides where it draws */
   r->dirty &= ~(uint32_t)RIC_PART_CANCEL;
   r->dirty |= r->sent_valid ? ric_model_diff(&m, &r->sent_m) : RIC_PARTS_ALL;
@@ -824,7 +867,12 @@ static void ric_clear(void *ctx, uint8_t d, uint8_t a)
   r->want[d] = 0;
   for (i = 0; i < CHS_DISPLAYS; i++)
     if (r->want[i]) return;
+  if (r->hold) {
+    placeholder_on(r);
+    return;
+  }
   r->want_m.active = 0;
+  r->placeholder = 0;
   if (r->shown || r->sent_valid) r->dirty = RIC_PART_CANCEL;
   else r->dirty = 0;
   guidance_flush(r);
@@ -891,6 +939,32 @@ int ric_session_guiding(void)
 {
   struct ric_ctx *r = &g_ric;
   return ric_session_ready() && r->shown && r->sent_valid && r->want_m.active;
+}
+
+void ric_session_hold(uint8_t on)
+{
+  struct ric_ctx *r = &g_ric;
+  on = on ? 1 : 0;
+  if (r->hold == on) return;
+  r->hold = on;
+  if (on) {
+    if (!r->want_m.active) placeholder_on(r);
+    return;
+  }
+  if (r->placeholder && !app_wants(r)) {
+    r->placeholder = 0;
+    r->want_m.active = 0;
+    if (r->shown || r->sent_valid) r->dirty = RIC_PART_CANCEL;
+    else r->dirty = 0;
+    guidance_flush(r);
+    tx_flush(r);
+  }
+}
+
+int ric_session_can_open(void)
+{
+  struct ric_ctx *r = &g_ric;
+  return r->prof && r->reached && !r->factory && r->codec->complete;
 }
 
 uint8_t ric_session_factory(void) { return g_ric.factory; }

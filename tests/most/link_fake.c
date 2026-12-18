@@ -4,7 +4,7 @@
  *     "<inst> t<tx> <fkt>:<hex data>"            a single call (inst 00 / 02, tx 0 / 1 / 4)
  *     "<inst> batch <n>"                         a type 4 batch, followed by its n records as "<inst> b <fkt>:<hex>"
  *     "<inst> flush <fkt>"                       the packetizer flush (fake_dsi: a link like the head unit's DSI one)
- *     "<inst> block <n>"                         batch_tx1: the batch as one type 1 0x300 block, its records as "<inst> b ..."
+ *     "<inst> block <n>"                         batch_tx1: the batch as one type 2 0x300 block, its records as "<inst> b ..."
  * With print set the lines also go to stdout. The scripted cluster answers each call with ResultAck (ImageGetSize from a size
  * table, the F54's 0 x 0 for other handles), or stays silent, refuses batches, answers busy, refuses chosen functions.
  */
@@ -29,7 +29,8 @@ struct fake {
   uint8_t mode[2];
   uint8_t refuse_batch;           /* answer 0x300 / a batch with ErrorAck (0x300, 41) */
   uint8_t silent_batch;           /* batches go unanswered (a unit whose MOST High is not carried), single calls are answered */
-  uint8_t silent_tx1;             /* type 1 calls go unanswered (no MOST High at all): the fall-back goes on to type 0 */
+  uint8_t silent_c05;             /* C05 picture calls go unanswered until the test pushes the answers (the unit still working on them) */
+  uint8_t silent_tx1;             /* MOST High calls (types 1..3) go unanswered (no MOST High at all): the fall-back goes on to type 0 */
   uint8_t na41_batch;             /* a batch's records are refused one by one with ErrorAck 0x41 (function not available) */
   uint8_t late_batch;             /* a batch's answers are held until fake_release() (the J5 sends its block late) */
   struct fake_rx late[256];
@@ -141,6 +142,14 @@ static void answer(struct fake *f, uint8_t inst, uint16_t fkt, const uint8_t *d,
     fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, a, k);
     return;
   }
+  if (fkt == 0xC05 && n >= 8) { /* as the units answer a picture's segment: handle, 00, segment number */
+    a[0] = d[0];
+    a[1] = d[1];
+    a[2] = 0;
+    a[3] = d[7];
+    fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, a, 4);
+    return;
+  }
   fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, d, n > 8 ? 8 : n);
 }
 
@@ -185,7 +194,8 @@ static int fake_send(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst
     fake_push(f, l->host_of[inst == 2], l->self, MOST_FB_HUD, inst, F_BATCH, MOST_OP_ERRORACK, 1, a, 3);
     return 0;
   }
-  if (tx == 1 && f->silent_tx1) return 0;
+  if (tx >= 1 && tx <= 3 && f->silent_tx1) return 0;
+  if (f->silent_c05 && fkt == 0xC05) return 0;
   answer(f, inst, fkt, d, n, tx);
   return 0;
 }
