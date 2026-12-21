@@ -853,6 +853,8 @@ static void on_answer(struct most_ctx *c, struct most_term *t, const struct most
   struct most_inflight *f = &t->inf;
   int err = rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR;
   uint8_t code = rx->n >= 3 ? rx->d[2] : rx->n >= 1 ? rx->d[0] : 0;
+  if (rx->fkt == F_GETSIZE && (rx->src != t->host ||
+      (!err && rx->n != 6 && !(rx->n == 7 && rx->d[2] == 1)))) return;
   if (rx->op == MOST_OP_RESULTACK) t->answers++;
   if (err) t->refused++;
   if (tx4_async(c, t) && is_pic_call(rx->fkt)) {
@@ -880,7 +882,7 @@ static void on_answer(struct most_ctx *c, struct most_term *t, const struct most
   /* ImageGetSize answers: [handle][w][h] (F54, 6 bytes) or [handle][01][w][h] (6WB, 7 bytes), sizes u16 big-endian. The F54 also
    * answers for handles it does not have, with 0 x 0: only a real size counts. */
   if (rx->fkt == F_GETSIZE) {
-    if (rx->op == MOST_OP_RESULTACK && (rx->n == 6 || rx->n == 7)) {
+    if (rx->op == MOST_OP_RESULTACK) {
       const uint8_t *a = rx->d + (rx->n == 7 ? 3 : 2);
       detect_on_size(c, t, (uint16_t)(rx->d[0] << 8 | rx->d[1]), (uint16_t)(a[0] << 8 | a[1]), (uint16_t)(a[2] << 8 | a[3]));
     } else if (err) {

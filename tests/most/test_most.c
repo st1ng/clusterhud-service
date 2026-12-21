@@ -821,6 +821,53 @@ static void detect_case(const char *family_want, uint16_t h, uint16_t w, uint16_
   CHECK(count("00 t0 c04:001f01\n00 t0 c04:000501\n00 t0 c04:001f\n00 t0 c04:0005\n00 t4 c04:001f01") == 1);
 }
 
+/* F30, compact 6WA: one answer while probing the layout, then silence when buffer A is measured. */
+static void t_discovery_size(void)
+{
+  static const uint8_t short5[] = { 0, 5, 0, 126, 0, 77 };
+  static const uint8_t long5[] = { 0, 5, 1, 0, 126, 0, 77 };
+  static const uint8_t wrong[] = { 0, 5, 2, 0, 126, 0, 77 };
+  static const uint8_t empty[] = { 0, 5, 0, 0, 0, 0 };
+  struct chs_area_info ai;
+  static const struct {
+    uint16_t src, dst;
+    const uint8_t *data;
+    unsigned len;
+    int valid;
+  } replies[] = {
+    { 0x0101, 0x0105, short5, sizeof short5, 1 },
+    { 0x0101, 0x0105, long5, sizeof long5, 1 },
+    { 0x0101, 0x0105, wrong, sizeof wrong, 0 },
+    { 0x0102, 0x0105, short5, sizeof short5, 0 },
+    { 0x0101, 0x0103, short5, sizeof short5, 0 },
+    { 0x0101, 0x0105, empty, sizeof empty, 0 },
+    { 0x0101, 0x0105, short5, sizeof short5 - 1, 0 }
+  };
+  unsigned i;
+  for (i = 0; i < sizeof replies / sizeof replies[0]; i++) {
+    wipe();
+    cluster(0x0101, 0);
+    F->mute_c04 = 1;
+    CHECK(open_be() == 0);
+    run(100);
+    fake_inject(replies[i].src, replies[i].dst, 0x82, 0, F_GETSIZE, MOST_OP_RESULTACK, replies[i].data, replies[i].len);
+    run(18000);
+    B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+    if (replies[i].valid) {
+      static const uint8_t later[] = { 0, 5, 0, 120, 0, 72 };
+      CHECK(ai.width == 126 && ai.height == 77 && ai.source == CHS_SRC_MEASURED);
+      CHECK(ai.arrow.x == 36 && ai.arrow.y == 16 && ai.arrow.w == 53 && ai.arrow.h == 53);
+      fake_inject(0x0101, F->link.self, 0x82, 0, F_GETSIZE, MOST_OP_RESULTACK, later, sizeof later);
+      run(3000);
+      B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+      CHECK(ai.width == 120 && ai.height == 72 && ai.arrow.w == 50);
+    } else {
+      CHECK(!((struct most_ctx *)C)->size5 && ai.source != CHS_SRC_MEASURED);
+    }
+    close_be();
+  }
+}
+
 static void t_detect(void)
 {
   char b[64];
@@ -4076,6 +4123,7 @@ int main(void)
   T(t_registry);
   T(t_handles);
   T(t_detect);
+  T(t_discovery_size);
   T(t_text);
   T(t_factory);
   T(t_factory_redraw);
