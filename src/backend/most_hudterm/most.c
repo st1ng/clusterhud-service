@@ -259,7 +259,10 @@ void most_bind_terms(struct most_ctx *c)
     }
   }
   box_user_apply(c);
-  for (i = 0; i < 2; i++) c->term[i].host = c->link->host_of[i];
+  for (i = 0; i < 2; i++) {
+    if (c->term[i].host != c->link->host_of[i]) c->term[i].pic5 = 0;
+    c->term[i].host = c->link->host_of[i];
+  }
 }
 
 void most_set_profile(struct most_ctx *c, const struct chs_profile *p, uint8_t source, const char *why)

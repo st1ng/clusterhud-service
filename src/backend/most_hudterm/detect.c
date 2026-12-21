@@ -47,11 +47,28 @@ static void ask_sizes(struct most_ctx *c)
   c->err41 = 0;
 }
 
+static void fit_measurement(struct most_ctx *c, struct most_term *t, uint16_t w, uint16_t h)
+{
+  if (c->set6wb && t->inst != 2) return; /* the 6WB plane has its own mapping */
+  if (w >= 24 && h >= 24 && w <= 1023 && h <= 1023 && (t->buf_w != w || t->buf_h != h)) {
+    t->buf_w = w;
+    t->buf_h = h;
+    most_changed(c, CHS_CHG_CAPS);
+  }
+  fit_box(c, t, w, h);
+  if (t->shown) t->redraw_due = 1;
+}
+
 static void decide(struct most_ctx *c, const char *name, uint8_t source, const char *why)
 {
   const struct chs_profile *p = chs_profile_find(name);
+  struct most_term *t = primary(c);
   if (!p) p = chs_profile_generic(CHS_TRANSPORT_MOST);
   most_set_profile(c, p, source, why);
+  /* The layout probe may get the only size reply. Keep it for the same terminal and buffer
+   * without suppressing the normal measurement or overriding a user box. */
+  if (!c->set6wb && c->size5 && t->pic5 && t->disp < CHS_DISPLAYS && t->map.bufA == pic_of("bmw-6wa"))
+    fit_measurement(c, t, (uint16_t)(t->pic5 >> 16), (uint16_t)t->pic5);
   c->det = source == CHS_SRC_GUESSED ? DET_GUESS : DET_DONE;
 }
 
@@ -177,7 +194,7 @@ static void measure_late(struct most_ctx *c, struct most_term *t, uint16_t h, ui
 
 void detect_on_size(struct most_ctx *c, struct most_term *t, uint16_t h, uint16_t w, uint16_t ht)
 {
-  if (h == pic_of("bmw-6wa")) {
+  if (w && ht && h == pic_of("bmw-6wa")) {
     t->pic5 = (uint32_t)w << 16 | ht;
     t->bars_hid = 0; /* the compact HUD's bars are known by this size */
   }
@@ -342,16 +359,7 @@ static void measure_apply(struct most_ctx *c, struct most_term *t)
   t->meas_next = 0;
   most_log(c, 1, "most: 82/%02x picture buffer %u is %u x %u%s", t->inst, (unsigned)t->meas_h, (unsigned)t->meas_w,
            (unsigned)t->meas_ht, t->meas_tries > 1 || !t->measuring ? " (asked again)" : "");
-  if (c->set6wb && t->inst != 2) return; /* the 6WB plane has its own mapping: the profile's 221 x 158 */
-  /* the whole buffer is what a drawing may use (chs_area_info.width / height); sizes fit_box would not use are not taken either */
-  if (t->meas_w >= 24 && t->meas_ht >= 24 && t->meas_w <= 1023 && t->meas_ht <= 1023 &&
-      (t->buf_w != t->meas_w || t->buf_h != t->meas_ht)) {
-    t->buf_w = t->meas_w;
-    t->buf_h = t->meas_ht;
-    most_changed(c, CHS_CHG_CAPS);
-  }
-  fit_box(c, t, t->meas_w, t->meas_ht);
-  if (t->shown) t->redraw_due = 1; /* the kept drawing again, in the new box */
+  fit_measurement(c, t, t->meas_w, t->meas_ht);
 }
 
 /* a size answer outside the first window: taken when it is a usable size of the buffer the series asks about */
