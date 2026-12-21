@@ -4,7 +4,7 @@ Two builds of the same sources.
 
 ## Host build (computer)
 
-- `make` builds `out/host/clusterhud-svc`, `out/host/libclusterhud.a`, the tools and the tests with the system C compiler. `make test` runs every test.
+- `make` builds `out/host/clusterhud-svc`, `out/host/libclusterhud.a`, `out/host/libclusterhud.so` (the client for apps that `dlopen` it), the tools and the tests with the system C compiler. `make test` runs every test.
 - C99 for the client and the core; the back ends moved from nbtevo-carplay-advanced may stay C++ (no runtime features, see below).
 - Environment on a computer: `CHS_PORT` (UDP port), `CHS_SHM_DIR` (instead of `/dev/shmem`), `CLUSTERHUD_HOME` (prefs), `CHS_NULL_FAMILY`, `CHS_NULL_FACTORY` (null back end).
 - Tests never use the default port or `/dev/shmem`; each test takes a free port and a temporary directory.
@@ -16,9 +16,11 @@ QNX 6.5, ARMv7, two nodes. No vendor SDK is needed; the build is the one nbtevo-
 
 ```
 clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os
-      -mno-unaligned-access -fno-exceptions -fno-rtti -nostdlib
+      -mno-unaligned-access -fno-exceptions -fno-rtti -nostdlib -nostdinc++
 ld.lld -shared --allow-shlib-undefined   (against soname stand-ins for libc.so.3)
 ```
+
+The tools are one pinned upstream LLVM (`toolchain.txt`, sourced by `build.sh` through `toolchain.sh`; `LLVM=<prefix>`; another version stops the build). Never Apple's clang or a rustup lld.
 
 Everything that goes to the unit follows these rules:
 
@@ -38,7 +40,9 @@ The host build defines `CHS_HOST`. Code under `#ifdef CHS_HOST` may use the norm
 
 ## Target build (EntryNav2 / Entry Evo)
 
-Linux 3.12, Ubuntu EGLIBC 2.15, ARMv7 **hard-float** (docs/ENTRYNAV2.md). `TARGET=entrynav2 ./build.sh` runs `build_entrynav2.sh`:
+Linux 3.12, Ubuntu EGLIBC 2.15, ARMv7 **hard-float** (docs/ENTRYNAV2.md). The same `build.sh`, told the head unit: `./build.sh entrynav2`
+(or `TARGET=entrynav2 ./build.sh`); `./build.sh all` builds both. What differs is the script's table for the head unit (flags, link,
+imports, back ends, files left out), and the pinned LLVM of `toolchain.txt` is the same for both:
 
 ```
 clang -target armv7-unknown-linux-gnueabihf -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -ffreestanding -fPIC -Os
@@ -51,6 +55,10 @@ The rules above hold unchanged (no system headers, no floating point, no divisio
 `librt.so.1` (glibc 2.15), the sockets are in `libc.so.6`, errno is `__errno_location()`, files the service or the client create are
 0666 / 0777 (`CHS_FILE_MODE`, `CHS_DIR_MODE`, `chs_shared()`), because the service may run as root or as `carplay`. Output:
 `plugin/entrynav2/`. QEMU check on the unit's own image: `tools/linux/qemu/run_proof.sh`.
+
+One tree for both head units: nothing of EntryNav2 needs a branch of its own. The low level differs (`CHS_LINUX` sections, the link files of
+`most_hudterm`, the start in `spawn.c`) and is kept in the package that needs it; everything above the back ends is written once and
+compiled for both. A change in shared code is built for both head units by `./build.sh all`.
 
 ## Layout and ownership
 

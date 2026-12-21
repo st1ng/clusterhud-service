@@ -42,7 +42,7 @@ static int t_pref(const char *key, char *v, uint32_t n)
   return 0;
 }
 static void t_changed(void *core, uint32_t what) { (void)core; g_changed |= what; }
-static const struct chs_env g_env = { t_now, t_log, t_pref, t_changed, 0 };
+static const struct chs_env g_env = { t_now, t_log, t_pref, t_changed, 0, 0 };
 
 /* ---- the test codec: INVENTED layouts, not the cluster's ---- */
 static int put_handle(uint8_t *o, uint32_t h) { ric_be32(o, h); return 4; }

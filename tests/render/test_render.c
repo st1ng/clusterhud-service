@@ -384,12 +384,13 @@ static void test_c05(const char *dir)
           break;
         }
       }
-    /* 0x83: the 15-bit colour of each pixel (unreduced), black for the clear ones, the width padded */
+    /* 0x83: the 15-bit colour of each pixel (unreduced) with bit 15 set; clear ones 0x0000 (bit 15 is the alpha, 0.5.2), the
+     * width padded with opaque black */
     CHECKF(dec16(out16, n16, pw, h, d16), "%s decode16", pics[i].name);
     if (!pics[i].colours) {
       for (y = 0; y < h; y++)
         for (x = 0; x < pw; x++) {
-          uint32_t v = x < w ? px[y * w + x] : 0, want = (v >> 24) >= 110 && x < w ? 0x8000u | (v >> 19 & 31) << 10 | (v >> 11 & 31) << 5 | (v >> 3 & 31) : 0x8000u;
+          uint32_t v = x < w ? px[y * w + x] : 0, want = x >= w ? 0x8000u : (v >> 24) >= 110 ? 0x8000u | (v >> 19 & 31) << 10 | (v >> 11 & 31) << 5 | (v >> 3 & 31) : 0u;
           if (d16[y * pw + x] != want) {
             CHECKF(0, "%s px16 %u,%u: %04x want %04x", pics[i].name, x, y, d16[y * pw + x], (unsigned)want);
             y = h;
@@ -397,13 +398,15 @@ static void test_c05(const char *dir)
           }
         }
     } else {
-      /* reduced: at most `colours` different values, all with bit 15 set */
+      /* reduced: at most `colours` different values, all with bit 15 set; clear pixels stay 0x0000 and are no colour */
       uint16_t seen[300];
       unsigned ns = 0, k;
       int ok = 1;
       for (y = 0; y < h; y++)
         for (x = 0; x < w; x++) {
           uint16_t v = d16[y * pw + x];
+          if (!v)
+            continue;
           for (k = 0; k < ns && seen[k] != v; k++)
             ;
           if (k == ns && ns < 300)
@@ -483,8 +486,181 @@ static void test_h264(void)
 #endif
 }
 
+
+/* chs_c05_rle16x with bgr: a pure red picture comes out as pure blue (the MINI digital cluster shows it red) */
+static void test_rle16_bgr(void)
+{
+  uint32_t px[8], k;
+  uint8_t a[64], b[64], sc[64];
+  struct chs_picture p;
+  int na, nb;
+  for (k = 0; k < 8; k++) px[k] = 0xFFFF0000u;
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = 4, p.h = 2;
+  na = chs_c05_rle16x(&p, 0, 1, a, sizeof a, sc);
+  for (k = 0; k < 8; k++) px[k] = 0xFF0000FFu;
+  nb = chs_c05_rle16(&p, 0, b, sizeof b, sc);
+  CHECK(na > 0 && na == nb && !memcmp(a, b, (size_t)na));  /* rle16 bgr: red sent as blue */
+  for (k = 0; k < 8; k++) px[k] = 0xFF0000FFu;
+  na = chs_c05_rle16x(&p, 0, 0, a, sizeof a, sc);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));  /* rle16x without bgr = rle16 */
+}
+
+/* chs_c05_rle32x: the fixed cut keeps 4 4 3 bits widened back to full scale, a gradient gets fewer distinct values and a smaller
+ * picture, transparent stays 0, rgb_bits 0 / 0x888 = rle32; the median cut leaves at most `colours` values */
+/* 0.5.12: smoothing before the cut evens out texture in flat areas and keeps a 1-pixel line and the clear pixels */
+static void test_rle32_smooth(void)
+{
+  enum { W = 64, H = 16 };
+  static uint32_t px[W * H], d[W * H];
+  static uint8_t a[W * H * 8 + 64], b[W * H * 8 + 64], sc[W * H * 4 + 16];
+  struct chs_picture p;
+  uint32_t i, j, flat = 1;
+  int na, nb;
+  uint8_t *al = sc + ((4u - ((uint32_t)(unsigned long)sc & 3u)) & 3u); /* the service's scratch is malloc'ed: aligned */
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++) {
+      uint32_t g = (i + j) & 1 ? 137u : 119u; /* a checkerboard texture, 18 apart: two levels apart after the cut */
+      px[j * W + i] = i < 32 ? 0xff000000u | g << 16 | g << 8 | g : 0xff202020u;
+    }
+  for (j = 0; j < H; j++) px[j * W + 40] = 0xffffffffu; /* a white line on the dark half */
+  px[5 * W + 50] = 0; /* one clear pixel */
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = W, p.h = H;
+  na = chs_c05_rle32s(&p, 0, 0x444, 0, a, sizeof a, al);
+  nb = chs_c05_rle32s(&p, 0, 0x444, 1, b, sizeof b, al);
+  CHECK(na > 0 && nb > 0 && nb < na / 2); /* the texture became runs */
+  CHECK(dec32(b, (unsigned)nb, W, H, d));
+  for (j = 1; j + 1 < H; j++)
+    for (i = 1; i < 31; i++)
+      if (d[j * W + i] != d[W + 1]) flat = 0;
+  CHECK(flat && (d[W + 1] & 0xff) == 0x88); /* the mean 128, cut to its level */
+  for (j = 0; j < H; j++) CHECK(d[j * W + 40] == 0xffffffffu && d[j * W + 39] == 0xff222222u);
+  CHECK(d[5 * W + 50] == 0);
+  CHECK(px[5 * W + 50] == 0 && px[40] == 0xffffffffu); /* the client's picture is not touched */
+  nb = chs_c05_rle32s(&p, 0, 0, 1, b, sizeof b, al); /* no cut: no smoothing */
+  na = chs_c05_rle32(&p, a, sizeof a, al);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));
+  nb = chs_c05_rle32s(&p, 8, 0x444, 1, b, sizeof b, al); /* a count wins: the median cut, unsmoothed */
+  na = chs_c05_rle32x(&p, 8, 0x444, a, sizeof a, al);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na));
+}
+
+static void test_rle32_cut(void)
+{
+  enum { W = 64, H = 16 };
+  static uint32_t px[W * H], d[W * H];
+  static uint8_t a[W * H * 8 + 64], b[W * H * 8 + 64], sc[W * H * 4];
+  struct chs_picture p;
+  uint32_t i, j, k, ns;
+  int na, nb;
+  uint32_t seen[64];
+  for (j = 0; j < H; j++)
+    for (i = 0; i < W; i++) px[j * W + i] = 0xff000000u | (i * 4u) << 16 | (j * 16u) << 8 | (255u - i * 4u);
+  px[0] = 0; /* one clear pixel */
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = W, p.h = H;
+  na = chs_c05_rle32(&p, a, sizeof a, sc);
+  nb = chs_c05_rle32x(&p, 0, 0, b, sizeof b, sc);
+  CHECK(na > 0 && na == nb && !memcmp(a, b, (size_t)na)); /* no cut = rle32 */
+  nb = chs_c05_rle32x(&p, 0, 0x888, b, sizeof b, sc);
+  CHECK(na == nb && !memcmp(a, b, (size_t)na)); /* 8 8 8 = no cut */
+  nb = chs_c05_rle32x(&p, 0, 0x443, b, sizeof b, sc);
+  CHECK(nb > 0 && nb < na); /* fewer levels, longer runs */
+  CHECK(dec32(b, (unsigned)nb, W, H, d));
+  CHECK(d[0] == 0); /* clear stays clear */
+  ns = 1;
+  for (k = 1; k < W * H; k++) {
+    uint32_t v = d[k], r = v & 0xff, g = v >> 8 & 0xff, bl = v >> 16 & 0xff;
+    /* widened by bit replication: R and G a multiple of 0x11, B one of the 8 levels of 3 bits */
+    if (v >> 24 != 0xff || r % 0x11 || g % 0x11 || ((bl >> 5) << 5 | (bl >> 5) << 2 | (bl >> 6)) != bl) ns = 0;
+  }
+  CHECK(ns);
+  /* full scale survives: the pixel with blue 255 keeps 255 */
+  CHECK((d[1 * W + 0] >> 16 & 0xff) == 0xff);
+  nb = chs_c05_rle32x(&p, 8, 0x443, b, sizeof b, sc); /* a count wins over the bits */
+  CHECK(nb > 0 && dec32(b, (unsigned)nb, W, H, d));
+  ns = 0;
+  for (k = 0; k < W * H; k++) {
+    uint32_t m;
+    if (!d[k]) continue;
+    for (m = 0; m < ns && seen[m] != d[k]; m++) {}
+    if (m == ns && ns < 64) seen[ns++] = d[k];
+  }
+  CHECK(ns >= 2 && ns <= 8);
+}
+
+/* chs_c05_px16 / chs_c05_delta16 / chs_c05_rle16px: a map-like picture and the same one with a small change; the base with the layer painted over it
+ * is the new picture (a pixel the new one draws nothing in is black), with the colour cut too; the rle16x is the two halves together; the sizes are printed */
+#define DW 248u
+#define DH 116u
+static void map_scene(uint32_t *px, unsigned mark_x, unsigned mark_y, int hole)
+{
+  unsigned x, y;
+  for (y = 0; y < DH; y++)
+    for (x = 0; x < DW; x++) {
+      uint32_t c = 0xff202428u;                                                          /* ground */
+      if ((x + y / 2) % 53 < 5 || (x * 2 + y) % 71 < 4) c = 0xfff0f0f0u;                 /* roads */
+      if (y > 90 && y < 96) c = 0xff3070c0u;                                             /* water */
+      if (x > mark_x && x < mark_x + 12 && y > mark_y && y < mark_y + 12) c = 0xffff4000u; /* the car's marker */
+      px[y * DW + x] = c;
+    }
+  if (hole) px[48 * DW + 106] = 0; /* nothing drawn */
+}
+static void test_delta16(void)
+{
+  static uint32_t a[DW * DH], b[DW * DH];
+  static uint8_t pa[DW * DH * 2], pb[DW * DH * 2], lay[DW * DH * 2], comp[DW * DH * 2], out[DW * DH * 4], sc[DW * DH * 2], one[DW * DH * 4], two[DW * DH * 4];
+  static const uint8_t cuts[3] = { 0, 8, 64 };
+  struct chs_picture pic;
+  struct chs_delta d;
+  unsigned k, i, j;
+  memset(&pic, 0, sizeof pic);
+  pic.w = DW;
+  pic.h = DH;
+  for (k = 0; k < 3; k++) {
+    int nwhole, nbase, nlay, nr;
+    uint32_t n;
+    map_scene(a, 100, 40, 0);
+    map_scene(b, 104, 42, 1);
+    pic.argb = a;
+    chs_c05_px16(&pic, cuts[k], 0, pa);
+    pic.argb = b;
+    chs_c05_px16(&pic, cuts[k], 0, pb);
+    n = chs_c05_delta16(pb, pa, DW, DH, &d, lay);
+    CHECKF(n > 0 && d.w % 4 == 0 && d.x % 4 == 0 && d.w && d.h, "cut %u: delta %u box %u,%u %ux%u", cuts[k], (unsigned)n, d.x, d.y, d.w, d.h);
+    memcpy(comp, pa, sizeof comp);
+    for (j = 0; j < d.h; j++)
+      for (i = 0; i < d.w; i++)
+        if (d.x + i < DW) {
+          comp[2 * ((d.y + j) * DW + d.x + i)] = lay[2 * (j * d.w + i)];
+          comp[2 * ((d.y + j) * DW + d.x + i) + 1] = lay[2 * (j * d.w + i) + 1];
+        }
+    for (j = 0; j < DH * DW; j++) {
+      unsigned want = pb[2 * j] << 8 | pb[2 * j + 1], got = comp[2 * j] << 8 | comp[2 * j + 1];
+      if (!(want & 0x8000u) && want != (unsigned)(pa[2 * j] << 8 | pa[2 * j + 1])) want = 0x8000u; /* taken away: opaque black */
+      CHECKF(got == want || !(want & 0x8000u), "cut %u pixel %u: %04x, want %04x", cuts[k], j, got, want);
+      if (got != want) break;
+    }
+    CHECK(comp[2 * (48 * DW + 106)] == 0x80 && comp[2 * (48 * DW + 106) + 1] == 0); /* the removed pixel is black */
+    nwhole = chs_c05_rle16px(pb, DW, DH, one, sizeof one);
+    pic.argb = b;
+    nr = chs_c05_rle16x(&pic, cuts[k], 0, two, sizeof two, sc);
+    CHECK(nwhole > 0 && nr == nwhole && !memcmp(one, two, (size_t)nr)); /* the halves are rle16x */
+    nbase = chs_c05_rle16px(pa, DW, DH, out, sizeof out);
+    nlay = chs_c05_rle16px(lay, d.w, d.h, out, sizeof out);
+    CHECKF(nlay > 0 && nlay < nwhole / 4, "cut %u: layer %d, whole %d", cuts[k], nlay, nwhole);
+    printf("delta16 cut %u: whole %d bytes, base %d + layer %d (box %ux%u at %u,%u, %u pixels differ)\n", cuts[k], nwhole, nbase, nlay, d.w, d.h, d.x, d.y, (unsigned)n);
+    CHECK(chs_c05_delta16(pb, pb, DW, DH, &d, lay) == 0);
+  }
+}
+
 int main(int argc, char **argv)
 {
+  test_delta16();
+  test_rle16_bgr();
+  test_rle32_cut();
+  test_rle32_smooth();
   test_text();
   test_scale();
   test_c05(argc > 1 ? argv[1] : 0);

@@ -96,7 +96,9 @@ static void test_specific(void) {
   if (b) {
     CHECK(b->quirks & CHS_QUIRK_BATCH_NO_C05, "6wb quirk BATCH_NO_C05");
     CHECK(b->quirks & CHS_QUIRK_KIND2_GREY, "6wb quirk KIND2_GREY");
-    CHECK(b->quirks & CHS_QUIRK_NEEDS_SETVIS, "6wb quirk NEEDS_SETVIS");
+    CHECK(!(b->quirks & 0x0020u), "6wb: no SetVisibility quirk (removed 0.5.11)");
+    CHECK(b->display[CHS_DISPLAY_HUD].area[CHS_AREA_MAP].bmp.rgb_bits == 0x444, "6wb HUD map: 4096 colours");
+    CHECK(b->display[CHS_DISPLAY_HUD].area[CHS_AREA_MAP].bmp.smooth == 1, "6wb HUD map: smoothed before the cut");
     CHECK(b->display[CHS_DISPLAY_HUD].most_inst == 0x02, "6wb HUD instance");
     for (d = 0; d < CHS_DISPLAYS; d++) {
       const struct chs_profile_handles *h = &b->display[d].handles;
@@ -122,7 +124,7 @@ static void test_specific(void) {
   if (chs_profile_find("supra-mid"))
     CHECK(chs_profile_find("supra-mid")->quirks & CHS_QUIRK_DOUBLE_ANSWER, "supra DOUBLE_ANSWER");
   if (chs_profile_find("mini-digital"))
-    CHECK(chs_profile_find("mini-digital")->quirks == (CHS_QUIRK_POLY_FIRST_POINT | CHS_QUIRK_NO_TX0),
+    CHECK(chs_profile_find("mini-digital")->quirks == (CHS_QUIRK_POLY_FIRST_POINT | CHS_QUIRK_NO_TX0 | CHS_QUIRK_C05_BGR | CHS_QUIRK_KOMBI_NAV | CHS_QUIRK_FRAMES_EXCL),
           "mini-digital quirks");
 }
 
@@ -235,9 +237,18 @@ static void test_colours(void) {
   if (dg) {
     const struct chs_profile_display *c = &dg->display[CHS_DISPLAY_CLUSTER];
     CHECK(c->colours == 12 && c->palette_day[5] == 0x64F000 && c->palette_night[5] == 0x64F000, "mini-digital one map, 5 green");
+    CHECK(c->palette_day[c->tone_day[CHS_TONE_ROUTE]] == 0xFCFCFC && c->palette_day[c->tone_day[CHS_TONE_CONTEXT]] == 0x434343 &&
+          c->palette_day[c->tone_day[CHS_TONE_EFFECT]] == 0x64F000 && memcmp(c->tone_day, c->tone_night, 3) == 0,
+          "mini-digital tones: route white, context grey, effect green (three tones, not one colour)");
     chs_profile_area_info(dg, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
-    CHECK(ai.source == CHS_SRC_GUESSED && ai.width == 170 && ai.height == 120, "mini-digital drawing size guessed");
+    CHECK(ai.source == CHS_SRC_PROFILE && ai.width == 120 && ai.height == 72, "mini-digital drawing size 120x72 from the profile");
+    CHECK(ai.arrow.x == 35 && ai.arrow.y == 15 && ai.arrow.w == 50 && ai.arrow.h == 50, "mini-digital arrow box (35,15)-(85,65)");
     CHECK(ai.poly_flags == (CHS_POLY_FILLED | CHS_POLY_OUTLINE) && ai.poly_points == 40, "mini-digital kinds 2 and 3, 40 a batch");
+    /* the map: C05 0x83 into junction view 0x13 of frame 3 (TopFrame3), 356x144, 60000 bytes at most */
+    CHECK((c->area[CHS_AREA_MAP].kinds & CHS_KIND_BITMAP) && c->area[CHS_AREA_MAP].bmp.surface == 0x13 &&
+              c->area[CHS_AREA_MAP].bmp.c05_format == 0x83 && c->area[CHS_AREA_MAP].bmp.nominal.w == 356 &&
+              c->area[CHS_AREA_MAP].bmp.nominal.h == 144 && c->area[CHS_AREA_MAP].bmp.max_picture_bytes == 60000,
+          "mini-digital map into junction view 0x13");
   }
   if (wa) {
     chs_profile_area_info(wa, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);

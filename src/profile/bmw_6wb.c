@@ -6,16 +6,19 @@
 
 const struct chs_profile chs_profile_bmw_6wb = {
   .family = "bmw-6wb",
-  .quirks = CHS_QUIRK_BATCH_NO_C05 | CHS_QUIRK_KIND2_GREY | CHS_QUIRK_NEEDS_SETVIS,
-  /* BATCH_NO_C05: batch 0x300 refuses C05, bitmaps go as type 1.
+  .quirks = CHS_QUIRK_BATCH_NO_C05 | CHS_QUIRK_KIND2_GREY | CHS_QUIRK_BMP_SWAP,
+  /* BATCH_NO_C05: batch 0x300 refuses C05, bitmaps go as MOST High (type 2).
    * KIND2_GREY: polygon kind 2 is always grey 9C9C9C, use kind 3.
-   * NEEDS_SETVIS: SetVisibility as well as the buffer swap. */
+   * BMP_SWAP: the HUD's junction view 0x2C / 0x2D shows a picture only while frame 0x26 is shown, and a car (F33, HMI 2211-490,
+   * nbtevo-carplay-advanced issue 89) draws with whole pictures used in turn: frame shown, old surface hidden, swapped, new one
+   * shown, the frame's own texts emptied. A base picture in 0x2C with layers in 0x2D over it showed nothing there. */
   .display = {
     [CHS_DISPLAY_CLUSTER] = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x00,        /* Transport: with NBT names instance 0x00 = cluster display */
       .most_tx = 4,             /* Common: default transmission type 4 */
-      .most_tx_fallback = 1,
+      .most_tx_fallback = 2,
+      .pace_ms = 100,            /* Common: pacing 100 ms a call (the F54\'s measured figure, every family) */
       .width = 1280,            /* Displays: cluster 1280x480 */
       .height = 480,
       .text_coding = 1,         /* Text coding: ISO-8859-15 first, then UTF-16BE, UTF-8 */
@@ -70,7 +73,8 @@ const struct chs_profile chs_profile_bmw_6wb = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x02,        /* Transport: instance 0x02 = HUD */
       .most_tx = 4,
-      .most_tx_fallback = 1,
+      .most_tx_fallback = 2,
+      .pace_ms = 100,            /* Common: pacing 100 ms a call (the F54\'s measured figure, every family) */
       .width = 484,             /* Displays: HUD plane 484x240 (warped) */
       .height = 240,
       .text_coding = 1,         /* Text coding: ISO-8859-15 first, then UTF-16BE, UTF-8 */
@@ -88,6 +92,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
         .buf_a = 0x1f, .buf_b = 0x20,
         .bar = { 0x35 },
         .frame3 = 0x26, .frame3_text = { 0x2a, 0x2b }, /* Frame 3: frame 0x26, texts 0x2a and 0x2b */
+        .side_text = { 0x29 },  /* Coming_Road_12_1, frame 3's street line: emptied with the pictures (bmp_swap) */
         .junction = { 0x2C, 0x2D },
       },
       .area = {
@@ -108,12 +113,25 @@ const struct chs_profile chs_profile_bmw_6wb = {
           .bmp = {
             .supported = 1,
             .native_format = CHS_PIX_ABGR8888, /* Bitmap format: C05 format 0x81, 32-bit RLE, ABGR */
-            .most_tx = 1,                      /* Bitmaps go as type 1 */
+            .most_tx = 2,                      /* Bitmaps go as MOST High, type 2 */
             .c05_format = 0x81,
-            .x_min = -196,                     /* Bitmap origin (HUD): x >= -196 */
-            .y_min = -62,                      /* ... y >= -62 (junction-view origin at plane 196,62) */
-            .extended = { -194, -49, 482, 211 }, /* Bitmap extended box 482x211 at (-194,-49) */
-            .max_segment_bytes = 2002,         /* Segment bytes: 2002 as type 1 over MOST High */
+            .rgb_bits = 0x444,                 /* 4096 colours (4 bits a channel): 32-bit pixels cost twice the MINI's 16-bit ones
+                                                * and fewer levels give longer runs. Equal bits keep greys grey: 3 4 3 and 4 4 3
+                                                * tinted the light maps' grey roads pink / blue. bmp_bits 8 8 8: every colour */
+            .smooth = 1,                       /* Bitmap smoothing: flat areas evened out before the cut (82 % of the bytes) */
+            .nominal = { 0, 0, 256, 116 },     /* Bitmap box: 256 x 116 at 0,0 (HMIEmu 2026-12-14: the 6WB draws any size up to 288 x 178 from (0,0)
+                                                * and reports 184 x 89 for Junction_View_12, which is not a limit; Top_Frame_12 is 256 x 116) */
+            .nominal_fixed = 1,                /* not replaced by the measured size */
+            /* Bitmap extended box (HUD): 250 x 116 at (-66,-27), fixed (never asked). Car facts (issue #89, BMW F33 6WB + HUD): a picture
+             * in 0x2C is cut at the cell's right and bottom edge (184 x 89, its ImageGetSize) and shows above and left of it; a ruler
+             * at (-194,-49) showed from about 27 rows above the cell. The HUD's picture cells 0x13 / 0x14 answer 250 x 116, so the box is
+             * theirs with 0x2C / 0x2D in its bottom right corner: 66 columns and 27 rows to the left and above. (HMIEmu's plane draws
+             * from (-196,-62) to (288,178) without the cut: 482 x 211 at (-194,-49) up to 0.5.15, cut away in the car.) */
+            .x_min = -66,
+            .y_min = -27,
+            .extended = { -66, -27, 250, 116 },
+            .max_segment_bytes = 2002,         /* Segment bytes: 2002 on MOST High (measured with type 1) */
+            .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block (HMIEmu drew 57.6 KB in one call, 2026-12-11; car unmeasured) */
             .max_segment_ctrl_bytes = 200,     /* Segment bytes: 200 on the control channel */
             .max_picture_bytes = 135540,       /* Slot buffer 135,540 bytes */
           },
@@ -124,12 +142,17 @@ const struct chs_profile chs_profile_bmw_6wb = {
             .supported = 1,
             .native_format = CHS_PIX_ABGR8888, /* Bitmap format: C05 format 0x81, 32-bit RLE, ABGR */
             .video = 2,                        /* Video into this area as paced bitmaps */
-            .most_tx = 1,                      /* Bitmaps go as type 1 */
+            .most_tx = 2,                      /* Bitmaps go as MOST High, type 2 */
             .c05_format = 0x81,
-            .x_min = -196,
-            .y_min = -62,
-            .extended = { -194, -49, 482, 211 }, /* Bitmap extended box 482x211 at (-194,-49) */
+            .rgb_bits = 0x444,                 /* 4096 colours (4 bits a channel): 32-bit pixels cost twice the MINI's 16-bit ones
+                                                * and fewer levels give longer runs. Equal bits keep greys grey: 3 4 3 and 4 4 3
+                                                * tinted the light maps' grey roads pink / blue. bmp_bits 8 8 8: every colour */
+            .smooth = 1,                       /* Bitmap smoothing: flat areas evened out before the cut (82 % of the bytes) */
+            .x_min = -66,                      /* as SIDE: the box of the HUD's picture cells 0x13 / 0x14 (250 x 116), 0x2C at its bottom right */
+            .y_min = -27,
+            .extended = { -66, -27, 250, 116 },
             .max_segment_bytes = 2002,
+            .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block (HMIEmu drew 57.6 KB in one call, 2026-12-11; car unmeasured) */
             .max_segment_ctrl_bytes = 200,
             .max_picture_bytes = 135540,
           },

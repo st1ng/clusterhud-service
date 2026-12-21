@@ -8,7 +8,8 @@
  *   ROAD      0003 setResource  choice 4 TextStruct          (the road name, text resource 0x03000000)
  *             000E setRoadData  choice 2 ComingRoadList      (model 0x27000000, type 0x28, one element naming the text)
  *   MANEUVER  000A setManeuverData choice 4 ManeuverDistance (model 0x1D000000) - must exist before the description
- *             000A setManeuverData choice 5 ManeuverState    (model 0x22000000, the four guiding-step thresholds)
+ *             000A setManeuverData choice 5 ManeuverState    (model 0x22000000, the four guiding-step thresholds; others
+ *                                                         while the picture-in-picture element is named, g_steps_pip)
  *             000A setManeuverData choice 1 ManeuverDescription (model 0x0F000000: guiding arrow id, road list,
  *                                                         state, distance)
  *             0009 setManeuverCtrlData choice 1 CCPInfo      (model 0x11000000: the distance left as a double)
@@ -55,6 +56,13 @@
 
 /* guiding-step thresholds (metres of distance left): above the first the far step, below the last the near one */
 static const uint32_t g_steps[4] = { 10000u, 5000u, 1000u, 200u };
+/* the same while the description names the picture-in-picture element (the map video). The cluster's HMI switches its video
+ * input on only in guiding level 3 (guiding steps 31 and 32: a distance below the third threshold; its statechart enters
+ * PIP_On from GuidingLevel_3 alone, docs/PIP_MODELS.md section 7), so with 1000 m the map showed only in the last kilometre
+ * before a turn and never on a longer leg. Here the third threshold is 1000 km: every real distance is in level 3 and the video
+ * shows for the whole route. The values stay far below 2^31 in any unit down to the centimetre, in case the cluster converts
+ * them. NBT-AAD reaches level 3 its own way: a fixed 180 m distance under a third threshold of 1000 m. */
+static const uint32_t g_steps_pip[4] = { 3000000u, 2000000u, 1000000u, 200u };
 /* the CCP distance sent with no distance: beyond the first threshold, the far step */
 #define NO_DIST_CCP_M 20000u
 
@@ -170,12 +178,13 @@ static int msg_distance(const struct ric_codec *c, const struct ric_model *m, ui
   return done(w);
 }
 
-static int msg_mstate(uint32_t h, struct wr *w)
+static int msg_mstate(const struct ric_model *m, uint32_t h, struct wr *w)
 {
   unsigned la, from, i;
+  const uint32_t *steps = m->element && m->element != ID_NONE ? g_steps_pip : g_steps; /* the video's element named */
   from = w_head(w, h, ID_MSTATE, T_MSTATE, 5u, &la);     /* MaPkgBaseUnion 5: ManeuverState */
   w_model(w, ID_MSTATE, T_MSTATE);
-  for (i = 0; i < 4; i++) wdbl(w, g_steps[i]);
+  for (i = 0; i < 4; i++) wdbl(w, steps[i]);
   w8(w, 0);
   w32(w, 0);
   w_fix(w, la, from);
@@ -273,7 +282,7 @@ static int fw_build(const struct ric_codec *c, uint8_t part, unsigned k, const s
     if (m->no_dist) k++; /* no ManeuverDistance: the description links none */
     switch (k) {
     case 0: *method = RIC_M_000A; return msg_distance(c, m, handle, &w);
-    case 1: *method = RIC_M_000A; return msg_mstate(handle, &w);
+    case 1: *method = RIC_M_000A; return msg_mstate(m, handle, &w);
     case 2: *method = RIC_M_000A; return msg_desc(m, arrow, handle, &w);
     case 3: *method = RIC_M_MAN_CTRL; return msg_ccp(m, handle, &w);
     case 4: *method = RIC_M_MAN_CTRL; return msg_mlstate(GUIDANCE_ACTIVE, handle, &w);

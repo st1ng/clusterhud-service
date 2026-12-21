@@ -19,6 +19,12 @@ uint32_t ric_session_handle(void);
 /* 1 while our guidance is on the cluster (description + guidance state "active" sent): the cluster shows the
  * picture-in-picture sink only inside its guidance view. */
 int      ric_session_guiding(void);
+/* The picture-in-picture back end holds a guidance view while a picture plays (1) and lets it go (0). With no app
+ * guidance, an empty placeholder view stands in (ric.c placeholder_on); an app's guidance replaces it. */
+void     ric_session_hold(uint8_t on);
+/* 1 when a session could be opened now (cluster reached, BMW's navigation idle): picture-in-picture is then
+ * available before any guidance exists, and the first picture asks for the view. */
+int      ric_session_can_open(void);
 /* Displays (bits 1 << CHS_DISPLAY_*) BMW's own navigation holds now (the guidance back end's factory source). */
 uint8_t  ric_session_factory(void);
 /* The family profile the guidance back end works with (pref, measured or generic). NULL before it is opened. */
@@ -36,5 +42,9 @@ void     ric_session_hook(void (*on_open)(void *user), void *user);
 /* Where the cluster's display sink points (the selection of B009 event 8001: 0 HUD, 1 cluster; 0xFF unknown). Used
  * for navi_here on either-or families. Set by the picture-in-picture back end. */
 void     ric_session_sink(uint8_t selection);
+/* The size the cluster's display sink asked for on display d (B009 event 8001). Each family with a sink has its own
+ * sizes (g30-high: cluster 620x313, HUD 277x160; supra-mid: cluster 460x237), so a size that exactly one profile has
+ * names the family (MEASURED) when no `family` pref decided it. Set by the picture-in-picture back end. */
+void     ric_session_sink_size(uint8_t display, uint16_t w, uint16_t h);
 
 #endif

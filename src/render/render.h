@@ -62,8 +62,27 @@ int chs_text_encode2(const char *utf8, uint8_t coding, uint32_t flags, uint8_t *
 /* Format 0x83: 16-bit RLE of ARGB1555 as the MINI units take it. colours > 0
  * reduces the picture to that many colours first (median cut). */
 int chs_c05_rle16(const struct chs_picture *p, uint8_t colours, uint8_t *out, uint32_t max, uint8_t *scratch);
+/* The same with red and blue swapped when bgr is set (a unit that shows sent red as blue: MINI digital cluster). */
+int chs_c05_rle16x(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *out, uint32_t max, uint8_t *scratch);
+/* The 0x83 coder in two halves, for a layer over the last whole picture: the pixels as the unit takes them (colour cut done), what differs
+ * between two such pixel arrays (box widened to groups of 4 columns, new pixels opaque), the coding of a pixel array. See c05.c. */
+void chs_c05_px16(const struct chs_picture *p, uint8_t colours, uint8_t bgr, uint8_t *scratch);
+struct chs_delta;
+uint32_t chs_c05_delta16(const uint8_t *np, const uint8_t *base, uint32_t w, uint32_t h, struct chs_delta *d, uint8_t *dst);
+int chs_c05_rle16px(const uint8_t *px, uint32_t w, uint32_t h, uint8_t *out, uint32_t max);
 /* Format 0x81: 32-bit RLE, ABGR, as the 6WB units take it. */
 int chs_c05_rle32(const struct chs_picture *p, uint8_t *out, uint32_t max, uint8_t *scratch);
+/* ... with a colour cut: colours 2..255 median-cuts it (as 0x83's; scratch then needs w x h x 2 bytes), else rgb_bits 0xRGB keeps
+ * that many bits of each channel (1..7; 8 or 0 = the channel as given; 0x444 = 4096 colours); colours 0 and rgb_bits 0 = rle32 */
+int chs_c05_rle32x(const struct chs_picture *p, uint8_t colours, uint16_t rgb_bits, uint8_t *out, uint32_t max, uint8_t *scratch);
+/* chs_c05_rle32x with smoothing (0.5.12): smooth 1 runs Lee's sigma filter twice before the fixed cut and joins stray pixels after
+ * it (c05.c); only with a cut (rgb_bits) and without a count. scratch must hold w x h x 4 bytes, 4-byte aligned. */
+int chs_c05_rle32s(const struct chs_picture *p, uint8_t colours, uint16_t rgb_bits, uint8_t smooth, uint8_t *out, uint32_t max,
+                   uint8_t *scratch);
+
+/* A 0x81 picture as a layer over the one before (the 6WB's second picture surface, alpha): see c05.c */
+struct chs_delta { uint16_t x, y, w, h; uint32_t n; uint8_t bad; };
+uint32_t chs_c05_delta32(const struct chs_picture *p, const uint32_t *base, uint16_t rgb_bits, struct chs_delta *d, uint32_t *dst);
 
 /* Scale src into dst (both ARGB8888), keeping the aspect, filling the rest
  * with `fill`. Nearest neighbour is enough. */

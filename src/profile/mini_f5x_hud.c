@@ -19,7 +19,7 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
       .transport = CHS_TRANSPORT_MOST,
       .most_inst = 0x00,         /* Transport: MOST, instance 0x00 = HUD */
       .most_tx = 4,              /* Common: default transmission type 4 */
-      .most_tx_fallback = 1,     /* Common: fallback type 1 (MOST High), then 0 */
+      .most_tx_fallback = 2,     /* Common: fallback MOST High (type 2), then 0 */
       .pace_ms = 100,            /* Pacing on type 0: about 100 ms a call */
       .width = 512,              /* HUD texture 512x128 before warp */
       .height = 128,
@@ -62,12 +62,14 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
           .bmp = {
             .supported = 1,                    /* Bitmap surface: junction view 0x13 only */
             .native_format = CHS_PIX_ARGB1555, /* Bitmap format: C05 format 0x83, 16-bit RLE, ARGB1555 */
-            .colours = 8,                      /* Colours after conversion: 8 (median cut) */
+            .colours = 0,                      /* Colours after conversion: none, the client's pixels as given */
             .c05_format = 0x83,                /* Bitmap format: C05 format 0x83 */
+            .layer16 = 1,                      /* second surface 0x14 shows over 0x13 (car 2026-12-14) */
             .surface = 0x13,                   /* Handles: junction view 0x13 */
             .nominal = { 0, 0, 250, 116 }, /* Bitmap nominal box 250x116 at 0,0 */
             .x_min = -158,                     /* Bitmap origin range: x down to -158 */
             .max_segment_bytes = 438,          /* Segment bytes: 438 per call on the control channel */
+            .max_picture_bytes = 65535,        /* Picture bytes: 65,535 compressed (the unit keeps the length in 16 bits) */
           },
         },
         [CHS_AREA_MAP] = {
@@ -76,15 +78,17 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
           .bmp = {
             .supported = 1,                    /* Bitmap surface: junction view 0x13 only */
             .native_format = CHS_PIX_ARGB1555, /* Bitmap format: C05 format 0x83, 16-bit RLE, ARGB1555 */
-            .colours = 8,                      /* Colours after conversion: 8 (median cut) */
+            .colours = 0,                      /* Colours after conversion: none, the client's pixels as given */
             .video = 2,                        /* Video into this area as paced bitmaps */
             .c05_format = 0x83,
+            .layer16 = 1,
             .surface = 0x13,
             .nominal = { 0, 0, 250, 116 }, /* Bitmap nominal box 250x116 at 0,0 */
             .x_min = -158,                     /* Bitmap origin range: x down to -158 */
             .extended = { -158, 0, 410, 119 }, /* Bitmap extended box: about 410x119 visible at x = -158, y = 0 */
             .extended_covers = CHS_PROFILE_AREA_BIT(CHS_AREA_GUIDANCE), /* Extended covers GUIDANCE */
             .max_segment_bytes = 438,          /* Segment bytes: 438 per call on the control channel */
+            .max_picture_bytes = 65535,        /* Picture bytes: 65,535 compressed (the unit keeps the length in 16 bits) */
           },
         },
       },

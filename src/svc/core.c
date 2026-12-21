@@ -39,7 +39,9 @@ static struct {
   struct chs_caps bcaps[SVC_MAX_BACKENDS];
   uint8_t  marker[SVC_MAX_BACKENDS];
   struct chs_env env;
+  uint8_t  bmp_free_due; /* a picture went out of the back end: the owners of bitmap areas are told once the queue is empty */
   struct chs_caps caps, base;
+  uint32_t info_fp;     /* the area descriptions the caps of `base` went with (info_fingerprint) */
   uint8_t  caps_init;
   uint8_t  factory[CHS_DISPLAYS], fprev[CHS_DISPLAYS];
   struct area_st st[CHS_DISPLAYS][CHS_AREAS];
@@ -273,6 +275,7 @@ static void area_draw(uint8_t d, uint8_t a, struct svc_session *s, uint8_t kinds
       p.argb = (const uint32_t *)sess_pic_data(ar);
       p.flags = ar->pic_flags;
       p.slot = ar->pic_slotno;
+      p.colours = ar->pic_colours;
       if (nominal_only) { /* never with the extended flag, and only if it fits the nominal box */
         p.flags &= (uint8_t)~CHS_BMP_EXTENDED;
         rc = nominal_fit(d, a, &p, &lim);
@@ -287,10 +290,21 @@ static void area_draw(uint8_t d, uint8_t a, struct svc_session *s, uint8_t kinds
         }
       }
     }
+    /* As with drawings, one goes out and one waits: the session's stored picture is always the newest (a newer one replaces it),
+     * and it goes out on a later pass once the back end is free. "Busy" is never a refusal: the client got its picture taken,
+     * and an app that read BUSY as REFUSED would give the area up for good (iDriveDeck ShiftDeck in IDEmu, MINI F54). */
+    if (i >= 0 && C.be[i]->busy && C.be[i]->busy(C.ctx[i], d, a)) {
+      S->b_rev = ar->b_rev - 1u;
+      i = -1;
+    }
     if (i >= 0) {
       rc = C.be[i]->show_bitmap(C.ctx[i], d, a, &p, &lim);
-      note_draw(d, a, i);
-      if (rc != CHS_OK) draw_failed(s, d, a, CHS_KIND_BITMAP, rc, &lim);
+      if (rc == CHS_E_BUSY) {
+        S->b_rev = ar->b_rev - 1u; /* the transport is not ready (MOST terminal not available yet): try again */
+      } else {
+        note_draw(d, a, i);
+        if (rc != CHS_OK) draw_failed(s, d, a, CHS_KIND_BITMAP, rc, &lim);
+      }
     }
   }
   S->valid = 1;
@@ -444,10 +458,38 @@ static void mask_kinds(unsigned i, struct chs_caps *c)
 
 static void fill_owners(void);
 
+/* The area descriptions (chs_area_info) do not go with the caps on the wire, and a client keeps its copy until the caps change.
+ * A description that changes without them - the picture buffer and the arrow box, measured seconds after the registry named the
+ * terminal; the handles learnt from the navigation; the limits of another transmission type - never reached a client that had asked
+ * before: in a car (2026-12-20) a client drew for the guessed 170 x 120 on a 126 x 77 buffer, was refused twice and showed texts
+ * only for the whole session. So they count for "changed": one fingerprint of the description of every area as its clients get it
+ * (core_area_info), over every field but `available` (it flips with each drawing). */
+static uint32_t info_fingerprint(void)
+{
+  const unsigned char *p;
+  uint32_t h = 2166136261u;
+  unsigned d, a, k;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    for (a = 0; a < CHS_AREAS; a++) {
+      struct chs_area_info ai;
+      if (core_area_info((uint8_t)d, (uint8_t)a, &ai) < 0)
+        continue;
+      ai.available = 0;
+      p = (const unsigned char *)&ai;
+      for (k = 0; k < sizeof ai; k++)
+        h = (h ^ p[k]) * 16777619u;
+    }
+  }
+  return h;
+}
+
 static void caps_merge(void)
 {
   struct chs_caps m;
   unsigned i, d, a;
+  uint32_t fp = info_fingerprint(), fp_was = C.info_fp;
+  int same;
+  C.info_fp = fp;
   memset(&m, 0, sizeof m);
   m.size = sizeof m;
   m.night = 255;
@@ -472,12 +514,14 @@ static void caps_merge(void)
     C.factory[d] = m.display[d].factory ? 1 : 0;
   }
   m.generation = 0;
+  same = memcmp(&m, &C.base, sizeof m) == 0;
   if (!C.caps_init) {
     m.generation = 1;
     C.caps_init = 1;
-  } else if (memcmp(&m, &C.base, sizeof m) != 0) {
+  } else if (!same || fp != fp_was) {
     m.generation = C.caps.generation + 1;
-    chs_log(1, "core: capabilities changed, generation %u", (unsigned)m.generation);
+    chs_log(1, "core: capabilities changed, generation %u%s", (unsigned)m.generation,
+            same ? " (an area's description, the caps as before)" : "");
     C.base = m;
     C.base.generation = 0;
     C.caps = m;
@@ -988,6 +1032,7 @@ int chs_core_init(void)
   C.env.log = chs_log;
   C.env.pref = env_pref;
   C.env.changed = env_changed;
+  C.env.wake = ipc_wake;
   C.env.core = &C;
   prefs_load(&C.aenv, g_sess, &C.pf);
   svc_log_level = C.pf.log;
@@ -1016,6 +1061,27 @@ int chs_core_init(void)
   return 0;
 }
 
+/* CHS_EV_BITMAP_FREE (0.5.14): to the owner of each bitmap area whose picture stream has just ended (the back end raised CHS_CHG_PROBE).
+ * Not "the terminal is idle": other calls of the same terminal (texts, the guidance) are queued all the time, and a bitmap's next picture
+ * only needs the stream before it to be done (draw_bitmap answers CHS_E_BUSY for that alone). */
+static void bitmap_free_events(void)
+{
+  unsigned d, a;
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    if (C.factory[d]) continue;
+    for (a = 0; a < CHS_AREAS; a++) {
+      struct area_st *S = &C.st[d][a];
+      const struct svc_session *s;
+      int i;
+      if (!S->sess || !S->drawn) continue;
+      i = be_route((uint8_t)d, (uint8_t)a, CHS_KIND_BITMAP);
+      if (i < 0) continue;
+      s = sess_by_id(S->sess);
+      if (s && (s->area[d][a].kinds & CHS_KIND_BITMAP)) ipc_event(s, CHS_EV_BITMAP_FREE, (uint8_t)d, (uint8_t)a, 0, "");
+    }
+  }
+}
+
 void chs_core_step(int timeout_ms)
 {
   uint32_t now;
@@ -1024,7 +1090,7 @@ void chs_core_step(int timeout_ms)
   ipc_poll(timeout_ms);
   now = svc_now();
   sess_housekeeping(now);
-  if (chs_since(now, C.last_tick) >= (int32_t)SVC_TICK_MS) {
+  if (ipc_woken() || chs_since(now, C.last_tick) >= (int32_t)SVC_TICK_MS) {
     C.last_tick = now;
     navwatch_step(now);
     for (i = 0; i < C.nbe; i++) C.be[i]->tick(C.ctx[i]);
@@ -1032,10 +1098,15 @@ void chs_core_step(int timeout_ms)
   if (C.dirty & CHS_CHG_PROBE) {
     C.dirty &= ~CHS_CHG_PROBE;
     probe_service(1);
+    C.bmp_free_due = 1;
   } else {
     probe_service(0);
   }
   core_pass();
+  if (C.bmp_free_due) {
+    C.bmp_free_due = 0;
+    bitmap_free_events();
+  }
   if (sess_count()) C.idle_since = now;
 }
 

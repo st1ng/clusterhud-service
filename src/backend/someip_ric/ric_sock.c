@@ -20,13 +20,16 @@ static struct {
   long (*send_)(int, const void *, size_t, int);
   long (*recv_)(int, void *, size_t, int);
   long (*sendto_)(int, const void *, size_t, int, const void *, unsigned);
+  int  (*bind_)(int, const void *, unsigned);
   chs_getpeername_fn getpeername_;
   chs_getsockname_fn getsockname_;
+  uint32_t src;
   int  ready;
 } K;
 
 #ifdef CHS_HOST
 static int h_socket(int a, int b, int c) { return socket(a, b, c); }
+static int h_bind(int fd, const void *sa, unsigned n) { return bind(fd, (const struct sockaddr *)sa, (socklen_t)n); }
 static int h_connect(int fd, const void *sa, unsigned n) { return connect(fd, (const struct sockaddr *)sa, (socklen_t)n); }
 static long h_send(int fd, const void *b, size_t n, int fl)
 {
@@ -62,6 +65,7 @@ int ric_sock_load(void)
 #ifdef CHS_HOST
   K.socket_ = h_socket;
   K.connect_ = h_connect;
+  K.bind_ = h_bind;
   K.send_ = h_send;
   K.recv_ = h_recv;
   K.sendto_ = h_sendto;
@@ -79,10 +83,40 @@ int ric_sock_load(void)
     if (!K.socket_ || !K.connect_ || !K.send_ || !K.recv_ || !K.getpeername_) return -1;
     *(void **)&K.sendto_ = dlsym(h, "sendto");           /* [U] may stay NULL: UDP then fails */
     *(void **)&K.getsockname_ = dlsym(h, "getsockname"); /* [U] */
+    *(void **)&K.bind_ = dlsym(h, "bind");               /* [U] only needed with CHS_SOURCE_ADDR */
   }
 #endif
+  {
+    /* CHS_SOURCE_ADDR "a.b.c.d": every SOME/IP socket (B006, B009, service discovery) leaves from this address, as NBT-AAD's
+     * 160.48.199.120 does, so the cluster sees us as a client of our own and not as BMW's navigation (which holds the
+     * head unit's own address). The address must exist on the interface (the installer adds the alias). */
+    const char *a = getenv("CHS_SOURCE_ADDR");
+    char buf[32];
+    unsigned n = 0;
+    int len_ok = 0;
+    uint16_t port;
+    K.src = 0;
+    if (a && *a) {
+      while (a[n] && n < sizeof buf - 3) { buf[n] = a[n]; n++; }
+      len_ok = a[n] == 0;
+      buf[n++] = ':';                  /* ric_parse_addr wants a port: a dummy one */
+      buf[n++] = '1';
+      buf[n] = 0;
+      if (!len_ok || ric_parse_addr(buf, &K.src, &port) != 0) K.src = 0;
+    }
+  }
   K.ready = 1;
   return 0;
+}
+
+/* bound to the source address when one is set; -1 when that fails (the socket is not used) */
+static int bind_source(int fd)
+{
+  struct chs_sockaddr_in sa;
+  if (!K.src) return 0;
+  if (!K.bind_) return -1;
+  chs_sa_set(&sa, K.src, 0);
+  return K.bind_(fd, &sa, sizeof sa) == 0 ? 0 : -1;
 }
 
 /* errno says "try again later" */
@@ -120,6 +154,10 @@ int ric_tcp_start(uint32_t ip, uint16_t port)
     return -1;
   }
   nosigpipe(fd);
+  if (bind_source(fd) < 0) {
+    close(fd);
+    return -1;
+  }
   chs_sa_set(&sa, ip, port);
   /* 0: made at once (loopback); -1: in progress or failed - both are found out by ric_tcp_connected() and its time-out */
   (void)K.connect_(fd, &sa, sizeof sa);
@@ -174,7 +212,7 @@ int ric_udp_open(void)
   if (ric_sock_load() < 0 || !K.sendto_) return -1;
   fd = K.socket_(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0) return -1;
-  if (nonblock(fd) < 0) {
+  if (nonblock(fd) < 0 || bind_source(fd) < 0) {
     close(fd);
     return -1;
   }

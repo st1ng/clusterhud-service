@@ -300,19 +300,177 @@ static int bitmap(chs_t *c, const char *args)
   return 0;
 }
 
+/* part <w> <h> <rx> <ry> <rw> <rh> <step s> [map|side]: can the unit draw a part of the picture over what it shows? A whole picture,
+ * then a rectangle over it, then one half transparent, then black, then the whole picture again. Needs the service's pref bmp_noclear 1
+ * (else it clears before each picture and only the last shows). Each phase is named, with the time it starts. */
+static int send_one(chs_t *c, uint8_t d, uint8_t a, const struct chs_bitmap *b, const char *what)
+{
+  unsigned ts = now_ms(), busy = 0;
+  int r;
+  while ((r = chs_bitmap(c, d, a, b)) == CHS_E_BUSY && now_ms() - ts < 15000) {
+    busy++;
+    pump(c, d, a);
+    usleep(20000);
+  }
+  say("%s: %u x %u at %d,%d: %d %s after %u ms (%u busy answers)\n", what, b->w, b->h, b->x, b->y, r, err(r), now_ms() - ts, busy);
+  return r;
+}
+
+static void wait_s(chs_t *c, uint8_t d, uint8_t a, int s)
+{
+  for (int i = 0; i < s * 10; i++) {
+    pump(c, d, a);
+    usleep(100000);
+  }
+}
+
+static int part(chs_t *c, const char *args)
+{
+  char t[16];
+  const char *s = args;
+  s = word(s, t, sizeof t); int w = num(t, 248);
+  s = word(s, t, sizeof t); int h = num(t, 116);
+  s = word(s, t, sizeof t); int rx = num(t, 94);
+  s = word(s, t, sizeof t); int ry = num(t, 38);
+  s = word(s, t, sizeof t); int rw = num(t, 60);
+  s = word(s, t, sizeof t); int rh = num(t, 40);
+  s = word(s, t, sizeof t); int step = num(t, 5);
+  s = word(s, t, sizeof t);
+  uint8_t d = CHS_DISPLAY_HUD, a = same(t, "side") ? CHS_AREA_SIDE : CHS_AREA_MAP;
+  if (w < 4 || h < 1 || w > 512 || h > 256 || rw < 4 || (rw & 3) || (w & 3) || rh < 1 || rx < 0 || ry < 0 || rx + rw > w || ry + rh > h) {
+    say("bad sizes: widths a multiple of 4, the rectangle inside the picture\n");
+    return 1;
+  }
+  uint32_t *px = (uint32_t *)malloc((size_t)w * (size_t)h * 4u), *rc = (uint32_t *)malloc((size_t)rw * (size_t)rh * 4u);
+  if (!px || !rc) { say("no memory\n"); return 1; }
+  struct chs_caps k;
+  int r = wait_caps(c, &k, 6000);
+  if (r) { say("chs_caps: %d %s\n", r, err(r)); return 1; }
+  r = chs_claim(c, d, a, CHS_KIND_BITMAP, 0);
+  say("claim hud %s bitmap: %d %s\n", AREA[a], r, err(r));
+  if (r) return 1;
+  unsigned t0 = now_ms();
+  while (now_ms() - t0 < 3000 && pump(c, d, a) <= 0) usleep(50000);
+  /* the whole picture: a white frame, four colour quarters, a white diagonal */
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      uint32_t v = (x < 3 || y < 3 || x + 3 >= w || y + 3 >= h) ? 0xFFFFFFFFu
+                 : ((x * h > y * w ? x * h - y * w : y * w - x * h) < w) ? 0xFFFFFFFFu
+                 : (x < w / 2) ? (y < h / 2 ? 0xFFFF0000u : 0xFF00FF00u) : (y < h / 2 ? 0xFF0000FFu : 0xFFFFFF00u);
+      px[y * w + x] = v;
+    }
+  struct chs_bitmap b;
+  memset(&b, 0, sizeof b);
+  b.w = (uint16_t)w, b.h = (uint16_t)h;
+  b.format = CHS_PIX_ARGB8888;
+  b.pixels = px;
+  say("PHASE 1 whole picture (frame, four colour quarters, diagonal) at %u ms\n", now_ms());
+  if (send_one(c, d, a, &b, "whole")) return 1;
+  wait_s(c, d, a, step);
+  memset(&b, 0, sizeof b);
+  b.x = (int16_t)rx, b.y = (int16_t)ry, b.w = (uint16_t)rw, b.h = (uint16_t)rh;
+  b.format = CHS_PIX_ARGB8888;
+  b.pixels = rc;
+  for (int i = 0; i < rw * rh; i++) rc[i] = 0xFFFFFFFFu;
+  say("PHASE 2 white rectangle over it at %u ms: the rest should stay\n", now_ms());
+  send_one(c, d, a, &b, "white rectangle");
+  wait_s(c, d, a, step);
+  for (int y = 0; y < rh; y++)
+    for (int x = 0; x < rw; x++) rc[y * rw + x] = x < rw / 2 ? 0x00000000u : 0xFFFF00FFu;
+  say("PHASE 3 same place, left half transparent, right half magenta at %u ms: does the left half keep the white?\n", now_ms());
+  send_one(c, d, a, &b, "half transparent");
+  wait_s(c, d, a, step);
+  for (int i = 0; i < rw * rh; i++) rc[i] = 0xFF000000u;
+  say("PHASE 4 same place, opaque black at %u ms: does black erase to the colours below or to nothing?\n", now_ms());
+  send_one(c, d, a, &b, "black rectangle");
+  wait_s(c, d, a, step);
+  memset(&b, 0, sizeof b);
+  b.w = (uint16_t)w, b.h = (uint16_t)h;
+  b.format = CHS_PIX_ARGB8888;
+  b.pixels = px;
+  say("PHASE 5 whole picture again at %u ms\n", now_ms());
+  send_one(c, d, a, &b, "whole again");
+  wait_s(c, d, a, step);
+  r = chs_release(c, d, a);
+  say("release: %d %s\n", r, err(r));
+  for (int i = 0; i < 5; i++) {
+    pump(c, d, a);
+    usleep(100000);
+  }
+  return 0;
+}
+
+/* alpha <w> <h> <rx> <ry> <hold s> [map|side]: the bits of transparency. A whole picture, then (over it, on the second surface with the
+ * service's dev switches bmp_layer 1, bmp_noclear 1, bmp_keeprgb 1) a rectangle of six strips left to right, each 20 wide:
+ *   1 alpha 0 white   2 alpha 0 red   3 alpha 0 green   4 alpha 0 almost black (0,0,8)   5 alpha 255 black   6 alpha 0 black
+ * Which strips show the picture below, which show their own colour, which black? */
+static int alpha(chs_t *c, const char *args)
+{
+  char t[16];
+  const char *s = args;
+  s = word(s, t, sizeof t); int w = num(t, 248);
+  s = word(s, t, sizeof t); int h = num(t, 116);
+  s = word(s, t, sizeof t); int rx = num(t, 64);
+  s = word(s, t, sizeof t); int ry = num(t, 28);
+  s = word(s, t, sizeof t); int hold = num(t, 15);
+  s = word(s, t, sizeof t);
+  uint8_t d = CHS_DISPLAY_HUD, a = same(t, "side") ? CHS_AREA_SIDE : CHS_AREA_MAP;
+  int rw = 120, rh = 60;
+  if (w < 4 || (w & 3) || h < 1 || rx < 0 || ry < 0 || rx + rw > w || ry + rh > h) { say("bad sizes\n"); return 1; }
+  uint32_t *px = (uint32_t *)malloc((size_t)w * (size_t)h * 4u), *rc = (uint32_t *)malloc((size_t)rw * (size_t)rh * 4u);
+  if (!px || !rc) { say("no memory\n"); return 1; }
+  struct chs_caps k;
+  int r = wait_caps(c, &k, 6000);
+  if (r) { say("chs_caps: %d %s\n", r, err(r)); return 1; }
+  r = chs_claim(c, d, a, CHS_KIND_BITMAP, 0);
+  say("claim hud %s bitmap: %d %s\n", AREA[a], r, err(r));
+  if (r) return 1;
+  unsigned t0 = now_ms();
+  while (now_ms() - t0 < 3000 && pump(c, d, a) <= 0) usleep(50000);
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+      px[y * w + x] = (x < 3 || y < 3 || x + 3 >= w || y + 3 >= h) ? 0xFFFFFFFFu
+                    : (x < w / 2) ? (y < h / 2 ? 0xFFFF0000u : 0xFF00FF00u) : (y < h / 2 ? 0xFF0000FFu : 0xFFFFFF00u);
+  struct chs_bitmap b;
+  memset(&b, 0, sizeof b);
+  b.w = (uint16_t)w, b.h = (uint16_t)h;
+  b.format = CHS_PIX_ARGB8888;
+  b.pixels = px;
+  say("whole picture at %u ms\n", now_ms());
+  if (send_one(c, d, a, &b, "whole")) return 1;
+  wait_s(c, d, a, 4);
+  static const uint32_t strip[6] = { 0x00FFFFFFu, 0x00FF0000u, 0x0000FF00u, 0x00000008u, 0xFF000000u, 0x00000000u };
+  for (int y = 0; y < rh; y++)
+    for (int x = 0; x < rw; x++) rc[y * rw + x] = strip[x / 20];
+  memset(&b, 0, sizeof b);
+  b.x = (int16_t)rx, b.y = (int16_t)ry, b.w = (uint16_t)rw, b.h = (uint16_t)rh;
+  b.format = CHS_PIX_ARGB8888;
+  b.pixels = rc;
+  say("STRIPS at %u ms (left to right: alpha0 white, alpha0 red, alpha0 green, alpha0 almost black, alpha255 black, alpha0 black)\n", now_ms());
+  send_one(c, d, a, &b, "strips");
+  wait_s(c, d, a, hold);
+  r = chs_release(c, d, a);
+  say("release: %d %s\n", r, err(r));
+  for (int i = 0; i < 5; i++) {
+    pump(c, d, a);
+    usleep(100000);
+  }
+  return 0;
+}
+
 __attribute__((constructor)) static void chs_tool_main(void)
 {
   const char *cmd = getenv("CHS_TOOL");
   char w[16];
   g_out = open(OUT_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (!cmd || !*cmd) {
-    say("CHS_TOOL=\"caps\" or \"bitmap <pattern|/file.bgra> <w> <h> [x] [y] [ext] [count] [hold s] [map|side]\"\n");
+    say("CHS_TOOL=\"caps\" or \"bitmap <pattern|/file.bgra> <w> <h> [x] [y] [ext] [count] [hold s] [map|side]\" or \"part <w> <h> <rx> <ry> <rw> <rh> <step s> [map|side]\"\n");
     _exit(2);
   }
   const char *rest = word(cmd, w, sizeof w);
   chs_t *c = chs_open("chs-tool", CHS_ABI);
   if (!c) { say("chs_open failed\n"); _exit(1); }
-  int r = same(w, "caps") ? caps(c) : same(w, "bitmap") ? bitmap(c, rest) : (say("unknown command %s\n", w), 2);
+  int r = same(w, "caps") ? caps(c) : same(w, "bitmap") ? bitmap(c, rest) : same(w, "part") ? part(c, rest) : same(w, "alpha") ? alpha(c, rest) : (say("unknown command %s\n", w), 2);
   chs_close(c);
   if (g_out >= 0) close(g_out);
   _exit(r);

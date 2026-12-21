@@ -36,12 +36,13 @@ static void tlog(int level, const char *fmt, ...)
 }
 static uint32_t g_changed;
 static void on_changed(void *core, uint32_t what) { (void)core; g_changed |= what; }
+static const char *g_family = "g30-high";   /* the `family` pref; 0 = not set */
 static int pref(const char *k, char *v, unsigned n)
 {
-  if (!strcmp(k, "family")) { snprintf(v, n, "g30-high"); return 0; }
+  if (!strcmp(k, "family") && g_family) { snprintf(v, n, "%s", g_family); return 0; }
   return -1;
 }
-static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0 };
+static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0, 0 };
 
 /* ---- the B009 / SD / video stand-ins ---- */
 struct fake_sink {
@@ -49,7 +50,7 @@ struct fake_sink {
   uint16_t port, sd_port, vid_port;
   uint8_t sel; uint16_t w, h;
   int send_on_sub;        /* an event after every subscription (as the cluster does) */
-  int subs, answers, events_sent, refuse_accept;
+  int subs, unsubs, answers, events_sent, refuse_accept;
   uint8_t last_answer[2];
   uint16_t sub_port; uint32_t sub_ip; uint32_t sub_ttl;
   uint8_t in[4096]; uint32_t in_have;
@@ -132,12 +133,14 @@ static void sink_step(void)
     if (S.cfd >= 0) fcntl(S.cfd, F_SETFL, fcntl(S.cfd, F_GETFL, 0) | O_NONBLOCK);
   }
   while ((n = recv(S.sd, b, sizeof b, 0)) > 0) {
-    /* FindService + SubscribeEventgroup + endpoint option, docs/PIP_MODELS.md section 5 */
-    if (n >= 72 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0x81 && b[3] == 0x00 && b[40] == 0x06) {
+    /* SubscribeEventgroup + endpoint option, docs/PIP_MODELS.md section 5 (ttl 0: an unsubscribe, counted apart) */
+    if (n >= 56 && b[0] == 0xFF && b[1] == 0xFF && b[2] == 0x81 && b[3] == 0x00 && b[24] == 0x06) {
+      uint32_t ttl = ((uint32_t)b[33] << 16) | ((uint32_t)b[34] << 8) | b[35];
+      if (!ttl) { S.unsubs++; continue; }
       S.subs++;
-      S.sub_ttl = ((uint32_t)b[49] << 16) | ((uint32_t)b[50] << 8) | b[51];
-      S.sub_ip = ((uint32_t)b[64] << 24) | ((uint32_t)b[65] << 16) | ((uint32_t)b[66] << 8) | b[67];
-      S.sub_port = (uint16_t)((b[70] << 8) | b[71]);
+      S.sub_ttl = ttl;
+      S.sub_ip = ((uint32_t)b[48] << 24) | ((uint32_t)b[49] << 16) | ((uint32_t)b[50] << 8) | b[51];
+      S.sub_port = (uint16_t)((b[54] << 8) | b[55]);
       if (S.send_on_sub) sink_event();
     }
   }
@@ -284,6 +287,21 @@ static uint32_t last_desc_element(void)
 
 static int count_method(uint16_t method) { return fake_count(&F, method); }
 
+/* the upper word of guiding-step threshold k (0..3) of the last ManeuverState (000A, model type 22) the fake B006 received:
+ * 0x408F4000 = 1000 m, 0x412E8480 = 1000 km, 0x40690000 = 200 m */
+static uint32_t last_threshold_hi(unsigned k)
+{
+  int i;
+  for (i = F.n - 1; i >= 0; i--) {
+    const struct fc_msg *m = &F.msg[i];
+    if (m->method == 0x000A && m->len >= 22 + 32 && m->pl[8] == 0x22) {
+      const uint8_t *e = m->pl + 22 + 8 * k;
+      return ((uint32_t)e[0] << 24) | ((uint32_t)e[1] << 16) | ((uint32_t)e[2] << 8) | e[3];
+    }
+  }
+  return 0xDEADBEEF;
+}
+
 static void bars(uint32_t *px, unsigned w, unsigned h)
 {
   static const uint32_t c[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
@@ -302,17 +320,23 @@ static uint32_t px_at(const uint8_t *frame, unsigned x, unsigned y)
 
 static void test_golden(void)
 {
-  static const uint8_t hdr[28] = { 0x12, 0x34, 0, 0, 1, 0, 0, 1, 0x12, 0x34, 0, 0, 1, 0, 0, 1,
-                                   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-  /* docs/PIP_MODELS.md section 3: ric_setResource and ric_setGuidingData as sent in runs r3/r4 */
+  /* the header row: frame id, plane, content type, the map context word; the rest of its 84 bytes is 0 */
+  static const uint8_t hdr_cluster[84] = { 0x12, 0x34, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0F, 0xA2 };
+  static const uint8_t hdr_hud[84] = { 0x12, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0F, 0xA1 };
+  /* docs/PIP_MODELS.md section 3: ric_checkResource, ric_setResource (the 800x480 backing, depth 0, packaging 1) and
+   * the detailed maneuver 0 (model type 7, choice 6, 54-byte member) with the resource at byte 35, as the head unit sets them */
+  static const uint8_t chk[9] = { 0, 0, 0, 0xC8, 0x02, 0, 0, 0, 0x02 };
   static const uint8_t res[28] = { 0, 0, 0, 0xC8, 0x02, 0, 0, 0, 0x02, 0, 0, 0, 0x0B, 0, 0, 0, 0x03,
-                                   0x02, 0, 0, 0, 0x02, 0x01, 0x15, 0x00, 0xA0, 0x01, 0x00 };
-  static const uint8_t elem[27] = { 0, 0, 0, 0xC8, 0x03, 0, 0, 0, 0x03, 0, 0, 0, 0x0A, 0, 0, 0, 0x05,
-                                    0x03, 0, 0, 0, 0x03, 0x00, 0x02, 0, 0, 0 };
-  static const uint8_t sd[72] = {
-    0xFF, 0xFF, 0x81, 0x00, 0, 0, 0, 0x40, 0, 0, 0, 7, 1, 1, 0x02, 0,
-    0xC0, 0, 0, 0, 0, 0, 0, 0x20,
-    0x00, 0, 0, 0, 0xB0, 0x09, 0xFF, 0xFF, 0xFF, 0, 0, 3, 0xFF, 0xFF, 0xFF, 0xFF,
+                                   0x02, 0, 0, 0, 0x02, 0x03, 0x20, 0x01, 0xE0, 0x00, 0x01 };
+  static const uint8_t att[71] = {
+    0, 0, 0, 0xC8, 0x07, 0, 0, 0, 0x07, 0, 0, 0, 0x36, 0, 0, 0, 0x06,
+    0x07, 0, 0, 0, 0x07, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF,
+    0xFF, 0xFF, 0xFF };
+  static const uint8_t sd[56] = {
+    0xFF, 0xFF, 0x81, 0x00, 0, 0, 0, 0x30, 0, 0, 0, 7, 1, 1, 0x02, 0,
+    0xC0, 0, 0, 0, 0, 0, 0, 0x10,
     0x06, 0, 0, 0x10, 0xB0, 0x09, 0, 1, 1, 0, 0, 3, 0, 0, 0, 1,
     0, 0, 0, 0x0C, 0, 9, 0x04, 0, 127, 0, 0, 1, 0, 0x06, 0xD4, 0x31 };
   static const uint8_t ev[13] = { 0x3F, 0xF0, 0, 0, 0, 0, 0, 0, 0x02, 0x6C, 0x01, 0x39, 0x01 };
@@ -321,12 +345,23 @@ static void test_golden(void)
   uint8_t sel;
   memset(b, 0xAA, sizeof b);
   pip_header(b, 0x1234, 1, 1);
-  CHECK(!memcmp(b, hdr, 28) && b[28] == 0xAA);
-  CHECK(pip_pl_resource(b, sizeof b, 0xC8, 277, 160) == 28 && !memcmp(b, res, 28));
-  CHECK(pip_pl_element(b, sizeof b, 0xC8) == 27 && !memcmp(b, elem, 27));
+  CHECK(!memcmp(b, hdr_cluster, 84) && b[84] == 0xAA);
+  pip_header(b, 0x1235, 0, 1);
+  CHECK(!memcmp(b, hdr_hud, 84) && b[84] == 0xAA);
+  CHECK(pip_pl_check(b, sizeof b, 0xC8) == 9 && !memcmp(b, chk, 9));
+  CHECK(pip_pl_resource(b, sizeof b, 0xC8, PIP_BACK_W, PIP_BACK_H) == 28 && !memcmp(b, res, 28));
+  CHECK(pip_pl_attach(b, sizeof b, 0xC8, PIP_RES_ID) == 71 && !memcmp(b, att, 71));
+  CHECK(pip_pl_attach(b, 70, 0xC8, PIP_RES_ID) == 0);
+  {
+    uint8_t off[71];
+    memcpy(off, att, 71);
+    off[35] = off[36] = off[37] = off[38] = 0xFF;                     /* detached: no picture */
+    CHECK(pip_pl_attach(b, sizeof b, 0xC8, PIP_UNSET) == 71 && !memcmp(b, off, 71));
+  }
   CHECK(pip_pl_switch_done(b, sizeof b, 1) == 2 && b[0] == 1 && b[1] == 0);
-  CHECK(pip_sd_subscribe(b, sizeof b, 7, 0x7F000001, 54321, 3) == 72 && !memcmp(b, sd, 72));
-  CHECK(pip_sd_subscribe(b, 71, 7, 0, 0, 3) == 0);
+  CHECK(pip_sd_subscribe(b, sizeof b, 7, 1, 0x7F000001, 54321, 3) == 56 && !memcmp(b, sd, 56));
+  CHECK(pip_sd_subscribe(b, 55, 7, 1, 0, 0, 3) == 0);
+  CHECK(pip_sd_subscribe(b, sizeof b, 7, 0, 0x7F000001, 54321, 0) == 56 && b[16] == 0x40 && b[35] == 0); /* no reboot flag; ttl 0 = unsubscribe */
   CHECK(pip_parse_switch(ev, 13, &w, &h, &sel) == 0 && w == 620 && h == 313 && sel == 1);
   CHECK(pip_parse_switch(ev, 12, &w, &h, &sel) < 0);
   CHECK(pip_display_of(1) == CHS_DISPLAY_CLUSTER && pip_display_of(0) == CHS_DISPLAY_HUD &&
@@ -346,8 +381,9 @@ static void test_compose(void)
   memset(fr, 0x55, PIP_FRAME_BYTES);
   CHECK(pip_compose(fr, sc, &p, 277, 160, 9, 0) == 0);
   /* header row */
-  CHECK(fr[0] == 0 && fr[1] == 9 && fr[4] == 0 && fr[7] == 1 && fr[9] == 9 && fr[15] == 1);
-  for (x = 28; x < PIP_FRAME_W * 4; x++) if (fr[x]) break;
+  CHECK(fr[0] == 0 && fr[1] == 9 && fr[4] == 0 && fr[5] == 1 && fr[7] == 1 && fr[8] == 0 && fr[9] == 0 && fr[15] == 0 &&
+        fr[18] == 0x0F && fr[19] == 0xA1);
+  for (x = 20; x < PIP_FRAME_W * 4; x++) if (fr[x]) break;
   CHECK(x == PIP_FRAME_W * 4);
   /* 400x100 into 277x160: the width fits, 277 x 69 centred, (160-69)/2 = 45 rows of black above */
   CHECK(px_at(fr, 10, 1) == PIP_FILL);
@@ -392,16 +428,17 @@ static void test_flow(void)
   pump(600);
   pip_get_stats(&ps);
   CHECK(ps.sink_state == PS_CONNECTED && S.subs >= 1);
-  CHECK(S.sub_ip == 0x7F000001 && S.sub_port != 0 && S.sub_ttl == 3);
+  CHECK(S.sub_ip == 0x7F000001 && S.sub_port != 0 && S.sub_ttl == 30);
   CHECK(S.answers == 1 && S.last_answer[0] == 0 && S.last_answer[1] == 0); /* HUD, status 0 */
-  pump(4000);
+  pump(11000);
   CHECK(S.subs >= 2 && S.answers == 1);       /* renewed; the same event is not answered again */
   /* installed on both displays, sink on the HUD (MEASURED), not available before our guidance shows */
   memset(&caps, 0, sizeof caps);
   P->caps(g_pctx, &caps);
   CHECK(caps.display[0].installed && caps.display[1].installed);
   CHECK(caps.display[0].area[CHS_AREA_MAP].installed == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
-  CHECK(caps.display[1].area[CHS_AREA_MAP].available == 0);
+  /* no guidance of an app yet: the area is available all the same, a picture brings its own view (test_no_guidance) */
+  CHECK(caps.display[1].area[CHS_AREA_MAP].available == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
   CHECK(P->bitmap_probe(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &bi) == 1 && bi.supported && bi.video == 1 &&
         bi.source == CHS_SRC_MEASURED && bi.video_w == 277 && bi.video_h == 160 &&
         bi.video_codecs == (1u << CHS_CODEC_RAW_BGRA) && bi.video_decode == 0);
@@ -413,7 +450,8 @@ static void test_flow(void)
   CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
   pump(500);
   CHECK(ric_session_guiding());
-  CHECK(last_desc_element() == 0xFFFFFFFFu);  /* no element yet */
+  CHECK(last_desc_element() == 0xFFFFFFFFu);  /* no picture yet: the description names nothing */
+  CHECK(last_threshold_hi(2) == 0x408F4000u);  /* and the third guiding-step threshold is the arrow's 1000 m */
   memset(&caps, 0, sizeof caps);
   P->caps(g_pctx, &caps);
   CHECK(caps.display[1].area[CHS_AREA_MAP].available == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
@@ -433,25 +471,32 @@ static void test_flow(void)
   CHECK(P->video_start(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v) == CHS_OK);
   for (i = 0; i < 20 && P->busy(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP); i++) step(10);
   pump(200);
-  /* B006: resource 277x160, element, then a description naming 0x03000000 - on the one connection */
+  /* B006: check, resource (the 800x480 backing), then the detailed maneuver with it - on the one connection */
+  CHECK(count_method(0x0002) == 1 && fake_last(&F, 0x0002)->pl[8] == 0x02);
   CHECK(count_method(0x0003) >= 2);           /* road text + the video resource */
-  CHECK(fake_last(&F, 0x0003)->pl[8] == 0x02 && fake_last(&F, 0x0003)->pl[22] == 0x01 &&
-        fake_last(&F, 0x0003)->pl[23] == 0x15);
-  CHECK(count_method(0x000B) == 1 && fake_last(&F, 0x000B)->pl[16] == 5);
-  CHECK(last_desc_element() == PIP_ELEM_ID);
+  CHECK(fake_last(&F, 0x0003)->pl[8] == 0x02 && fake_last(&F, 0x0003)->pl[22] == 0x03 &&
+        fake_last(&F, 0x0003)->pl[23] == 0x20 && fake_last(&F, 0x0003)->pl[25] == 0xE0 &&
+        fake_last(&F, 0x0003)->pl[26] == 0x00 && fake_last(&F, 0x0003)->pl[27] == 0x01);
+  CHECK(count_method(0x000B) == 1 && fake_last(&F, 0x000B)->pl[8] == 0x07 && fake_last(&F, 0x000B)->pl[16] == 6 &&
+        fake_last(&F, 0x000B)->pl[35] == 0x02 && fake_last(&F, 0x000B)->pl[38] == 0x00);
+  CHECK(last_desc_element() == PIP_JUNC_ID);   /* the description names the detailed maneuver */
+  /* with the video the third threshold is 1000 km, so 300 m (and any distance) is guiding level 3, where the cluster switches
+   * its video input on; the fourth stays 200 m */
+  CHECK(last_threshold_hi(2) == 0x412E8480u && last_threshold_hi(3) == 0x40690000u);
   {
-    int at_res = -1, at_el = -1, at_desc = -1;
+    int at_chk = -1, at_res = -1, at_att = -1;
     for (i = n006; i < F.n; i++) {
+      if (F.msg[i].method == 0x0002 && at_chk < 0) at_chk = i;
       if (F.msg[i].method == 0x0003 && F.msg[i].pl[8] == 0x02 && at_res < 0) at_res = i;
-      if (F.msg[i].method == 0x000B && at_el < 0) at_el = i;
-      if (F.msg[i].method == 0x000A && F.msg[i].pl[8] == 0x0F && at_desc < 0) at_desc = i;
+      if (F.msg[i].method == 0x000B && at_att < 0) at_att = i;
     }
-    CHECK(at_res >= 0 && at_res < at_el && at_el < at_desc); /* resource, element, then the description */
+    CHECK(at_chk >= 0 && at_chk < at_res && at_res < at_att); /* check, resource, then the detailed maneuver */
   }
   CHECK(F.accepted == 1);                      /* one shared B006 connection */
   /* the frame on the video port */
   CHECK(S.frames == 1 && S.fw == 800 && S.fh == 480 && S.dgrams == (PIP_FRAME_BYTES + 8191) / 8192);
-  CHECK(S.frame[0] == 0 && S.frame[1] == 1 && S.frame[4] == 0 && S.frame[7] == 1); /* id 1, plane HUD */
+  CHECK(S.frame[0] == 0 && S.frame[1] == 1 && S.frame[4] == 0 && S.frame[5] == 1 && S.frame[7] == 1 &&
+        S.frame[18] == 0x0F && S.frame[19] == 0xA1); /* id 1, plane HUD, its context word */
   /* 320x240 into 277x160: 213 x 160, 32 columns of black left and right */
   CHECK(px_at(S.frame, 5, 1 + 80) == PIP_FILL && px_at(S.frame, 40, 1 + 80) == 0xFFFF0000u &&
         px_at(S.frame, 300, 1 + 80) == 0);
@@ -461,8 +506,8 @@ static void test_flow(void)
   pump(200);
   pip_get_stats(&ps);
   CHECK(S.frames >= 2 && S.frame[1] == (uint8_t)ps.frame_id);
-  CHECK(count_method(0x000B) == 1);            /* set up once */
-  /* the sink moves to the cluster (HMI switch): answered, resource again in 620x313, plane 1 */
+  CHECK(count_method(0x000B) == 1 && count_method(0x0002) == 1);   /* set up once */
+  /* the sink moves to the cluster (HMI switch): answered, the resource set up again (still the 800x480 backing), plane 1 */
   S.sel = 1; S.w = 620; S.h = 313;
   sink_event();
   pump(300);
@@ -471,8 +516,9 @@ static void test_flow(void)
   CHECK(P->video_push(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v) == CHS_E_NOT_ALLOWED);
   CHECK(P->video_start(g_pctx, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &v) == CHS_OK);
   pump(300);
-  CHECK(fake_last(&F, 0x0003)->pl[22] == 0x02 && fake_last(&F, 0x0003)->pl[23] == 0x6C); /* 620 */
-  CHECK(S.frame[4] == 1 && px_at(S.frame, 5, 1 + 200) == PIP_FILL && px_at(S.frame, 110, 1 + 200) == 0xFFFF0000u &&
+  CHECK(count_method(0x000B) == 2 && fake_last(&F, 0x000B)->pl[35] == 0x02);
+  CHECK(fake_last(&F, 0x0003)->pl[22] == 0x03 && fake_last(&F, 0x0003)->pl[23] == 0x20); /* 800 */
+  CHECK(S.frame[4] == 1 && S.frame[18] == 0x0F && S.frame[19] == 0xA2 && px_at(S.frame, 5, 1 + 200) == PIP_FILL && px_at(S.frame, 110, 1 + 200) == 0xFFFF0000u &&
         px_at(S.frame, 619, 1 + 200) == PIP_FILL);
   /* a still picture: same path */
   {
@@ -484,19 +530,74 @@ static void test_flow(void)
     pump(200);
     CHECK(S.frames == before + 1);
   }
-  /* stop: the description no longer names the element */
+  /* stop: the detailed maneuver holds no picture again once the last stream stops */
   P->video_stop(g_pctx, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP);
   pump(200);
-  CHECK(last_desc_element() == PIP_ELEM_ID);  /* the HUD stream has not been stopped */
+  CHECK(count_method(0x000B) == 2 && last_desc_element() == PIP_JUNC_ID);  /* the HUD stream has not been stopped */
   P->video_stop(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP);
   pump(200);
+  CHECK(count_method(0x000B) == 3 && fake_last(&F, 0x000B)->pl[35] == 0xFF && fake_last(&F, 0x000B)->pl[38] == 0xFF);
   CHECK(last_desc_element() == 0xFFFFFFFFu);
+  CHECK(last_threshold_hi(2) == 0x408F4000u);  /* the arrow's thresholds again */
   pip_get_stats(&ps);
   CHECK(!ps.playing && !ps.element_on);
   close_all();
 }
 
 /* BMW's navigation guides: no answer, no B006 message, no frame */
+/* a picture with no app guidance at all: the first one holds an empty view (answered BUSY until it is up), then the frames
+ * flow; when the picture stops the view goes again */
+static void test_no_guidance(void)
+{
+  struct chs_video v;
+  struct chs_picture pic;
+  struct pip_stats ps;
+  static uint32_t px[320 * 240];
+  int i, r = CHS_E_BUSY;
+  open_all(1);
+  pump(600);
+  CHECK(!ric_session_guiding() && ric_session_can_open());
+  bars(px, 320, 240);
+  memset(&v, 0, sizeof v);
+  v.codec = CHS_CODEC_RAW_BGRA; v.w = 320; v.h = 240; v.bytes = 320 * 240 * 4; v.data = px;
+  CHECK(P->video_start(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v) == CHS_E_BUSY);   /* the view is not up yet */
+  for (i = 0; i < 40 && r != CHS_OK; i++) {
+    pump(100);
+    r = P->video_push(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v);
+  }
+  CHECK(r == CHS_OK && ric_session_guiding());
+  pump(300);
+  CHECK(last_desc_element() == PIP_JUNC_ID && count_method(0x000B) == 1);
+  CHECK(S.frames >= 1 && S.frame[4] == 0);
+  /* a still picture takes the same way */
+  memset(&pic, 0, sizeof pic);
+  pic.w = 320; pic.h = 240; pic.stride = 320 * 4; pic.argb = px;
+  for (i = 0, r = CHS_E_BUSY; i < 20 && r != CHS_OK; i++) {
+    pump(100);
+    r = P->show_bitmap(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &pic, 0);
+  }
+  CHECK(r == CHS_OK);
+  /* an app's guidance comes and goes while the picture plays: the view stays */
+  {
+    struct chs_guidance g;
+    guidance(&g, 300);
+    CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
+    pump(300);
+    CHECK(ric_session_guiding());
+    g.state = CHS_NAV_INACTIVE;
+    CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
+    pump(300);
+    CHECK(ric_session_guiding() && last_desc_element() == PIP_JUNC_ID);
+  }
+  /* the picture stops: the view goes (a cancel), the description no longer names the element */
+  P->video_stop(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP);
+  pump(500);
+  CHECK(!ric_session_guiding());
+  pip_get_stats(&ps);
+  CHECK(!ps.playing && !ps.element_on);
+  close_all();
+}
+
 static void test_factory(void)
 {
   struct chs_guidance g;
@@ -514,7 +615,7 @@ static void test_factory(void)
   v.codec = CHS_CODEC_RAW_BGRA; v.w = 64; v.h = 64; v.bytes = sizeof px; v.data = px;
   CHECK(P->video_start(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP, &v) == CHS_OK);
   pump(300);
-  CHECK(last_desc_element() == PIP_ELEM_ID);
+  CHECK(count_method(0x000B) >= 1 && fake_last(&F, 0x000B)->pl[35] == 0x02);
   factory_file("both");
   g_changed = 0;
   pump(400);
@@ -597,6 +698,43 @@ static void test_nonblocking(void)
   close_all();
 }
 
+/* No `family` pref: the sink's size names the family (issue: a G30 with a HUD asked for 277x160 and stayed
+   generic-someip, so the map was refused). A size no profile has, or a pref, leaves the family alone. */
+static void test_family_by_sink(void)
+{
+  struct chs_caps caps;
+  const struct chs_profile *pr;
+  g_family = 0;
+  open_all(0);
+  pr = ric_session_profile();
+  CHECK(pr && !strcmp(pr->family, "generic-someip"));
+  pump(600);
+  CHECK(S.events_sent >= 1);
+  pr = ric_session_profile();
+  CHECK(pr && !strcmp(pr->family, "g30-high"));
+  memset(&caps, 0, sizeof caps);
+  R->caps(g_rctx, &caps);
+  CHECK(!strcmp(caps.family, "g30-high") && caps.display[CHS_DISPLAY_HUD].source == CHS_SRC_MEASURED);
+  close_all();
+
+  open_all(0);
+  S.w = 300; S.h = 200;                       /* no profile has this sink */
+  pump(600);
+  CHECK(S.events_sent >= 1);
+  pr = ric_session_profile();
+  CHECK(pr && !strcmp(pr->family, "generic-someip"));
+  close_all();
+
+  g_family = "supra-mid";                     /* a pref always wins */
+  open_all(0);
+  pump(600);
+  CHECK(S.events_sent >= 1);
+  pr = ric_session_profile();
+  CHECK(pr && !strcmp(pr->family, "supra-mid"));
+  close_all();
+  g_family = "g30-high";
+}
+
 int main(void)
 {
   const char *tmp = getenv("TMPDIR");
@@ -608,9 +746,11 @@ int main(void)
   test_golden();
   test_compose();
   test_flow();
+  test_no_guidance();
   test_factory();
   test_no_output();
   test_nonblocking();
+  test_family_by_sink();
   factory_file(0);
   rmdir(g_dir);
   printf("pip tests: %d checks, %d failed\n", g_checks, g_failed);
