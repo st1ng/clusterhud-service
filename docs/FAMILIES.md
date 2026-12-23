@@ -110,18 +110,67 @@ Reference documents for the detail behind these tables:
 | Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 4 (white), context 3 (grey), effect 5 (green) | fw |
 | Picture-in-picture | none (layout constant 3) | emu |
 
-## bmw-6wa — BMW F2x/F3x/F15… with 6WA cluster and HUD
+## bmw-6wa — BMW F2x/F3x/F15/F48… with 6WA cluster and HUD
 
 | Item | Value | From |
 |---|---|---|
-| Transport | MOST; HUD terminal host not identified in the cluster unit | emu |
+| Transport | MOST; HUD terminal host not identified in previously examined F2x/F3x units; F48 Continental `KOMBI-CT_M_01` implements the HUD terminal (see below) | emu, fw (F48) |
 | Handles | frame 1, texts 2/3/4, picture 5/6; F25: texts 0x0c/0x12/0x0f; F06: 0x0c/0x10/0x0d (learnt, not defaults) | ref (user reports) |
-| Frame 3 / junction view | as the MINI: frame 0x10, texts 0x11/0x12, junction 0x13/0x14 | ? |
+| Frame 3 / junction view | frame 0x10, texts 0x11/0x12, junction 0x13/0x14 (confirmed for F48; other 6WA variants unverified) | car, fw (F48) |
 | GUIDANCE box | (70,20)–(170,120) when the buffer is 170x120 or larger; other sizes fitted in proportion | car reports |
 | Text coding | UTF-16BE | car reports |
 | Cluster / HUD size | 640x160 / 512x128 | fw |
-| Bitmaps | unknown | ? |
-| Colour table | not known (no 6WA table in HUD_COLOURS.md): none reported; tones as "Common to every MOST family" | ? |
+| Bitmaps | C05 and frame 3 confirmed for F48; other 6WA variants unknown | car, fw (F48) |
+| Colour table | F48 `KOMBI-CT_M_01` palette in [HUD_COLOURS.md](HUD_COLOURS.md); other variants unknown. Generic profile still reports no palette and uses common MOST tones | fw (F48) |
+
+### F48 Continental 6WA with L7 HUD (KOMBI-CT_M_01)
+
+See [Navigation layouts](LAYOUTS.md#bmw-f48-continental-6wa-l7-hud-kombi-ct_m_01) for the top-frame, navigation presentation and object-placement tables.
+
+Based on F48 `KOMBI-CT_M_01` SWFL `0000110C_002_109_197` and native navigation captures from 21 December 2026. Fifteen populated
+60-second capture windows contain 7,296 MOST acknowledgements, including 3,174 polygon calls, 333 visibility swaps,
+1,335 bar updates, five lane-buffer swaps and one C05 acknowledgement. The capture records replies only; size replies,
+instance registration, original bitmap data and text strings are absent. The handle assignments match the firmware name
+resolver at `0x4233A06A`. All handle numbers below are decimal unless prefixed with `0x`.
+
+| Item | Value | From |
+|---|---|---|
+| Transport | MOST HUDTerminal `82/00`, source address `0x0101`. All observed replies use instance 0. No traffic on `82/02` in native captures; 23 December parked startup reports 82/02 address 0000 and only 82/00 at 0101 | car, fw |
+| Terminal host | `KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), SWFL `0000110C_002_109_197` (Application GSS HUD); dispatcher `0x4233A78C`. Identification from BMW F056 KIS database, exact SWFL version | fw, BMW KIS |
+| Transmission type | All recorded acknowledgements type 4; original bitmap transport type unverified | car |
+| Displays | L7 HUD coded 184x89; cluster navigation resolution coded 226x160. Physical panel resolution and separate cluster MOST routing unverified | coding |
+| Advertised terminal dimensions | 184x94; distinct from the coded HUD resolution and individual object dimensions | fw |
+| TopFrame1 | Frame 1, ComingStreet 2, Distance/Unit 3/4, GuidingIcon 5/6, DecreasingArrow overlay 7/8, LaneGuidance 9/10, bar 22 | car, fw |
+| TopFrame2 (far guidance) | Frame 11, Distance2/Unit2 12/13, GuidingIcon2 14/15; no independent bar | car, fw |
+| TopFrame3 (bitmap junction view) | Frame 16, Distance3/Unit3 17/18, JunctionView 19/20, bar 21; no lane pair | car, fw |
+| Text | 0x210 acknowledged on the distance/unit handles including 17/18; original strings and TF3 text placement unverified | car |
+| Text coding | 0x00 UTF-16BE (16-bit big-endian code units); 0x01 single-byte characters widened directly to U+0000..U+00FF (Latin-1 mapping). No UTF-8 decoding branch. Receiver 0x4233939A and 0x4234321C; native sender encoding unobservable in the December 21 acknowledgements. Prototype 8 parked logs confirm successful 0x00 UTF-16BE TextSet on normal fields. Prefer 0x00 for multilingual text | fw, car |
+| GUIDANCE box (F48 L7 HUD) | (24,0)-(96,72), 72x72 artwork canvas centred at (60,36), established by 28 native roundabout overlay matches to L7 XVP artwork. Main cell handle 5 is car-verified 126x77 by ImageGetSize on 23 December; handle 6 and overlay cell sizes remain candidates. See [LAYOUTS.md](LAYOUTS.md) for local drawing evidence | car, fw |
+| Polygons | Kinds 2 and 3 observed, including single-point kind-2 primitives. Largest observed point counts: 13 (kind 2), 11 (kind 3); protocol maximum unverified | car |
+| Native circles | Kind 2 with one point draws a circle. Observed diameters up to 44 pixels; receiver maximum unverified | car, fw |
+| Buffer lifecycle | Stage drawing in hidden picture, swap via 0x20E, clear old picture via 0x220. Main, overlay and lane pairs can update independently | car, fw |
+| Frame lifecycle | Far view on frame 11, approach on frame 1, polygonal junctions and roundabouts on frame 1 with overlay 7/8; bitmap exit view on frame 16. Recorded 1 -> 16 -> 1 transition, with bitmap 20 -> 19 swap before frame 16 is shown | car, fw |
+| Distance bar | 0x227 ratio 0..255; 0x229 range configuration. Bar 22 with frame 1 or bar 21 with frame 16 suppresses the vehicle speed-unit label; hiding the bar restores the label under active navigation. Maneuver distance and unit are independent | car, fw |
+| Bitmap support | C05 acknowledgement on handle 19 preceding the swap into frame 16. Original bitmap bytes, segmentation, dimensions and transfer time unverified | car |
+| Bitmap format | HUD_KOMPRIMIERUNG_ART raw 1 (RLE2); TF1-3 controller initializer at 0x783004 selects format 0x03 for this setting (candidate native format; full stream unverified) | coding, fw |
+| Colour table | 12 MOST indices, 3 coding variants x 2 binary modes. Index table 0x42376538, packed colours 0x42371794. KOMBI navicolor_table farwelt_id5 raw 02 likely selects table 2; day/night and packed RGB interpretation inferred. See [HUD_COLOURS.md](HUD_COLOURS.md) | fw, coding |
+| Lane colours | Road 3, borders/dividers 2, active lane 5, direction triangle 6. All four indices observed on handles 9/10 | car, fw |
+
+Decoded scene rectangles are candidates for the live handles. The receiver size function `0x42339A6A` reads runtime object
+width/height. The 23 December parked startup confirms handle 5 size 126x77; the full survey and runtime pointer-to-scene binding remain open. The following values require
+verification before use as guaranteed service profile dimensions.
+
+| Item | Scene position and size | From |
+|---|---|---|
+| GuidingIcon 5/6 | (250,22), 126x77 | handle 5 size car-verified; handle 6 and scene position fw, candidate |
+| DecreasingArrow 7/8 | (250,22), 126x77 | fw, candidate |
+| LaneGuidance 9/10 | (224,99), 184x17 | fw, candidate |
+| JunctionView 19/20 | (250,22), 126x77 | fw, candidate |
+| Bars 21/22 | (158,62), 14x54 | fw, candidate |
+
+The F48 belongs to the Continental `KOMBI-CT_M_01` family. The F48 findings are specific to the observed vehicle and firmware. The generic 6WA profile currently assumes instance 0x02
+for HUD output; the F48 uses 0x00. An F48-specific profile or verified variant selection is needed before applying these
+findings to runtime routing. Other BMW 6WA models and L6 HUDs require their own validation.
 
 ## bmw-6wb — BMW F-series with 6WB cluster (KOMBI-FPK_BO03, FPK_BO)
 

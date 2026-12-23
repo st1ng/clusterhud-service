@@ -33,6 +33,17 @@ BMW_6WB_HUD = {
     2: {'day': [N, N, '9CA4AC', '505860', 'FCFCFC', 'D43C00', 'FCFCFC', '000000', 'FC5C00', '000000', N, 'FC5C00'],
         'night': [N, N, 'FC5C00', '781C00', 'FC5C00', 'D43C00', 'FCFCFC', '000000', 'FC5C00', '000000', N, 'FC5C00']},
 }
+# BMW F48 Continental 6WA (KOMBI-CT_M_01), SWFL 0000110C_002_109_197, HUD via 82/00.
+# Static firmware read: index table 0x42376538, packed colour table 0x42371794.
+# RRGGBBAA interpretation and even/odd day/night assignment inferred. Table 2 is the likely ID5 coding.
+BMW_F48_6WA = {
+    0: {'day': [N, N, 'FC3800', '381000', 'FCFCFC', 'FC3800', 'FC3800', 'FCFCFC', '381000', '000000', N, 'FC3800'],
+        'night': [N, N, 'FC3800', '381000', 'FC3800', 'FC3800', '381000', 'FC3800', '381000', '000000', N, 'FC3800']},
+    1: {'day': [N, N, 'ACB8C4', '282C30', 'FCFCFC', 'ACB8C4', '282C30', 'FCFCFC', '282C30', '000000', N, 'FC3800'],
+        'night': [N, N, 'FC3800', '381000', 'FC3800', 'FC3800', '381000', 'FC3800', '381000', '000000', N, 'FC3800']},
+    2: {'day': [N, N, 'ACB8C4', '282C30', 'FCFCFC', 'B02800', 'FCFCFC', '000000', 'FC3800', '000000', N, 'FC3800'],
+        'night': [N, N, 'FC3800', '381000', 'FC3800', 'B02800', 'FCFCFC', '000000', 'FC3800', '000000', N, 'FC3800']},
+}
 # MINI F5x KOMBI-MINI_M (option 6WA, F54..F60), ARM unit 23c8 010_002_000 and 010_005_001: table 0x5319C0 (12 x 4), palette
 # 0x53449C. The terminal draws into the HUD only. Design switch: FR coding byte 0x55 bits 1..0 = 1 -> classic, else "ID5".
 MINI_F5X = {
@@ -56,6 +67,9 @@ for t in (0, 1, 2):
 for t in (0, 1, 2):
     for m in ('day', 'night'):
         ROWS.append(('BMW 6WB head-up display (82/02)', 'table %d, %s' % (t, m), BMW_6WB_HUD[t][m]))
+for t in (0, 1, 2):
+    for m in ('day', 'night'):
+        ROWS.append(('BMW F48 6WA HUD (KOMBI-CT_M_01, 82/00)', 'table %d, %s*' % (t, m), BMW_F48_6WA[t][m]))
 for d in ('classic', 'ID5'):
     for m in ('day', 'night'):
         ROWS.append(('MINI F5x 6WA head-up display', '%s, %s' % (d, m), MINI_F5X[d][m]))
@@ -77,7 +91,7 @@ def svg():
          '<path d="M0 8 L8 0" stroke="#3a3a3a" stroke-width="1.5"/></pattern></defs>',
          '<rect width="100%" height="100%" fill="#000"/>',
          '<text x="16" y="24" fill="#eee" font-size="15" font-weight="bold">Fill / line colour index -&gt; colour drawn (on black, as on the display)</text>',
-         '<text x="16" y="44" fill="#999" font-size="11">hatched = transparent (nothing drawn); 12 and up: as 10 (MINI digital: white); marked columns are the colours the plugin sends</text>']
+         '<text x="16" y="44" fill="#999" font-size="11">hatched = transparent (nothing drawn); 12 and up: as 10 (MINI digital: white); marked columns are the colours the plugin sends; * inferred mode</text>']
     for i in range(12):
         x = left + i * (sw + gap)
         o.append('<text x="%d" y="%d" fill="%s" font-size="12" text-anchor="middle" font-weight="%s">%d</text>'

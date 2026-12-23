@@ -1,8 +1,9 @@
 # Polygon colours on each cluster and HUD
 
 > In clusterhud: copied from nbtevo-carplay-advanced (docs/HUD_COLOURS.md, tools/hud_colours.py). "The plugin" below is that
-> app. The family profiles (src/profile/) carry these tables as `chs_area_info.palette_day` / `palette_night` (0x00RRGGBB;
+> app. The family profiles (src/profile/) for supported units carry these tables as `chs_area_info.palette_day` / `palette_night` (0x00RRGGBB;
 > transparent entries carry `CHS_COLOUR_TRANSPARENT`, colours never measured `CHS_COLOUR_UNKNOWN`; real black is 0) and `tone_day` / `tone_night`; `tools/check_profiles.py` checks them against `tools/hud_colours.py`.
+> The F48 `KOMBI-CT_M_01` tables are static research data pending runtime verification.
 > A 6WB reports table 0, marked guessed: which table a car uses is the cluster's coding. See docs/FAMILIES.md, rows "Colour table".
 
 The plugin draws its turn-by-turn pictures with the MOST HUD terminal (82/00, and 82/02 for a 6WB's HUD). It never sends a colour,
@@ -42,9 +43,17 @@ What the route (4), the context tone (3) and each effect colour look like. "Same
 | BMW 6WB HUD, table 0 | day | white | dark brown (faint) | orange, clear | 11: orange, clear | dark brown, faint | erases | same as route |
 | | night | orange FC5C00 | dark brown (faint) | FC4400, **almost the same** | 6: dark orange C43800, visible | dark brown, faint | erases | same as route |
 | BMW 6WB HUD, tables 1, 2 | night | orange FC5C00 | dark brown | | 6: white, clear | | | |
+| BMW F48 6WA HUD (KOMBI-CT_M_01), table 0 | day* | white | dark brown | orange | 5 | dark brown | erases | same as route |
+| | night* | orange | dark brown | **same as route** | 5 | dark brown | erases | same as route |
+| BMW F48 6WA HUD (KOMBI-CT_M_01), table 1 | day* | white | dark grey | light grey | 5 | dark grey | erases | same as route |
+| | night* | orange | dark brown | **same as route** | 5 | dark brown | erases | same as route |
+| BMW F48 6WA HUD (KOMBI-CT_M_01), table 2 | day* | white | dark grey | dark orange | 5 | dark grey | erases | same as route |
+| | night* | orange | dark brown | dark orange | 5 | dark brown | erases | same as route |
 | MINI F5x 6WA HUD (classic) | day | white | grey | green, clear | 5 | grey, clear | erases | same as route |
 | | night | white | grey | orange, clear | 5 | grey, clear | erases | same as route |
 | MINI digital cluster and HUD | both | white | dark grey | green, clear | 5 | dark grey, clear | erases | same as route |
+
+* F48 day/night labels and RGB channel order are inferred from the firmware; visual contrast has yet to be checked on the car.
 
 "Erases": black on the black display, so the filled part disappears and the arrow seems to shrink toward the turn; on a HUD
 black is not lit at all. It shows on every unit, but the picture loses its shape while the fill runs (a roundabout loses its
@@ -101,6 +110,43 @@ night mode comes from the function processor (RTE message to `HMI_Design_C_Night
 **Polygon kinds.** A kind-2 polygon (the closed outline the plugin sent up to 1.5.1) is drawn as a filled polygon in fixed grey
 9C9C9C, whatever the index; only kind 3 takes the colour above (see AGENTS.md, issue #54).
 
+## BMW F48 Continental 6WA (KOMBI-CT_M_01, HUD 82/00)
+
+Read statically in SWFL `0000110C_002_109_197` from an F48 with the 184 x 89 L7 HUD. BMW F056 KIS identifies this exact software as
+`KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), Application GSS HUD. Native MOST guidance captures on that car
+confirm the 82/00 terminal and use of indices 2 through 6 and 10 in navigation polygons. No colour chart has been run in HMIEmu or on the car.
+
+**Table.** Function `0x42339072` reads a 12 x 6 byte table at `0x42376538`, selecting `t[index * 6 + mode]` as the active
+colour ID and keeping both members of the selected pair. Indices 12 and above fall back to 10. The fill and stroke setters
+(`0x423324EC` and `0x42332514`) both load a 32-bit word from `0x42371794 + 4 * colourID` and store the active colour and
+both alternatives on the render object. The relevant packed words are below. The inferred representation is `0xRRGGBBAA`
+(little-endian memory bytes A, B, G, R). Opaque white, orange and transparent entries support this interpretation.
+
+| Internal colour ID | Packed word |
+|---:|---|
+| 0 | 000000FF |
+| 5 | ACB8C4FF |
+| 6 | 282C30FF |
+| 9 | FC3800FF |
+| 10 | B02800FF |
+| 12 | FC3800FF |
+| 13 | 381000FF |
+| 14 | 07070800 (transparent) |
+| 15 | FCFCFCFF |
+
+**Which table.** Selector `0x42339FCA` reads bits 7:6 of `0x43562A62` and a separate state word at `0x43562A20`.
+Bits 00 select modes 0/1, bits 10 select 4/5, and bits 01 or 11 select 2/3. A nonzero state selects the odd mode.
+The F48 has KOMBI coding `navicolor_table = farwelt_id5` (raw 02). This is consistent with table 2 if the raw field is
+packed directly into those upper bits. The coding-field writer remains to be established.
+
+**Day and night.** The even modes give white index 4 and the odd modes give orange index 4 in all three tables,
+consistent with day and night respectively. The state-word producer and downstream channel unpacking remain to be verified.
+The full six palettes are included in the chart above and in `tools/hud_colours.py` as `BMW_F48_6WA`.
+
+**Effect colour.** Index 5 is dark orange B02800 in both modes of table 2 and provides a different renderer colour from the route.
+Index 11 equals the route at night in every table. The 6WB cluster's index-11 night effect strategy would therefore offer no contrast
+on this F48. These findings are documentation data pending runtime profile integration and visual verification.
+
 ## MINI F5x KOMBI-MINI_M (option 6WA, F54 to F60)
 
 ARM graphics unit 23c8, read in 010_002_000 and 010_005_001 (same table, same colours). Read in the code; the night column agrees
@@ -139,11 +185,11 @@ signal 0x267 selects. AddPolygon copies the colours when it is called, so the co
 ## Units not covered
 
 - **BMW F2x/F3x 6WA (KOMBI-CT_M_01, _02, Continental).** No MediaLB driver, MOST stack or FBlock was found in its software, so we
-  could not find which unit serves the MOST terminal in 6WA cars with a HUD (F20, F25, F3x reports). Its colours are not known.
+  could not find which unit serves the MOST terminal in those cars with a HUD (F20, F25, F3x reports). The F48 `KOMBI-CT_M_01` palette is documented above; the corresponding F2x/F3x firmware versions and `KOMBI-CT_M_02` remain to be established.
 - **HUD-03 (F07, F10, F12, F13, F25).** The HUD control unit draws no picture: the cluster renders it.
 - **G-series KOMBI (Ethernet, SOME/IP).** Gets the maneuver as data and draws it in its own colours; there is no colour index.
 
 ## Where the work is
 
-The firmware is read and run in HMIEmu, not here (this repository keeps no firmware). The colour tables above are the only data
-taken from it.
+Firmware research is performed outside this repository, using static analysis and HMIEmu where supported. The colour tables above
+are the only firmware data included here.
